@@ -1,0 +1,28 @@
+{
+  "name": "steady-dbms-workspace",
+  "version": "1.0.0",
+  "description": "Steady: Database-backed task-continuity workspace with PostgreSQL and MongoDB dual-database design",
+  "main": "api/src/server.js",
+  "scripts": {
+    "start": "node api/src/server.js",
+    "dev": "node --watch api/src/server.js",
+    "test": "node --test api/test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1",
+    "mongodb": "^6.12.0",
+    "zod": "^3.24.1",
+    "luxon": "^3.5.0",
+    "helmet": "^8.0.0",
+    "express-rate-limit": "^7.5.0",
+    "dotenv": "^16.4.7",
+    "cookie-parser": "^1.4.7"
+  },
+  "devDependencies": {
+    "node-fetch": "^3.3.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

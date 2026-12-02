@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Steady — Task Continuity Workspace</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#2563eb">
+</head>
+<body>
+  <div id="app">
+    <!-- Auth Screen -->
+    <div id="auth-screen" class="screen">
+      <div class="auth-card">
+        <div class="logo">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <h1>Steady</h1>
+        </div>
+        <p class="tagline">Task continuity for focused work</p>
+        <div id="auth-forms">
+          <form id="login-form" class="form active">
+            <h2>Welcome back</h2>
+            <div class="field">
+              <label for="login-email">Email</label>
+              <input type="email" id="login-email" name="email" required autocomplete="email">
+            </div>
+            <div class="field">
+              <label for="login-password">Password</label>
+              <input type="password" id="login-password" name="password" required autocomplete="current-password">
+            </div>
+            <button type="submit" class="btn btn-primary">Sign in</button>
+            <p class="switch">Need an account? <button type="button" id="show-register">Sign up</button></p>
+          </form>
+          <form id="register-form" class="form">
+            <h2>Create account</h2>
+            <div class="field">
+              <label for="reg-name">Name</label>
+              <input type="text" id="reg-name" name="name" required autocomplete="name">
+            </div>
+            <div class="field">
+              <label for="reg-email">Email</label>
+              <input type="email" id="reg-email" name="email" required autocomplete="email">
+            </div>
+            <div class="field">
+              <label for="reg-password">Password (min 8 chars)</label>
+              <input type="password" id="reg-password" name="password" required autocomplete="new-password" minlength="8">
+            </div>
+            <div class="field">
+              <label for="reg-timezone">Time zone</label>
+              <select id="reg-timezone" name="time_zone" required></select>
+            </div>
+            <button type="submit" class="btn btn-primary">Create account</button>
+            <p class="switch">Have an account? <button type="button" id="show-login">Sign in</button></p>
+          </form>
+        </div>
+        <div id="auth-error" class="error hidden"></div>
+      </div>
+    </div>
+
+    <!-- Main App Screen -->
+    <div id="main-screen" class="screen">
+      <header class="header">
+        <div class="header-left">
+          <a href="#" class="logo-link" data-nav="dashboard">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+            <span>Steady</span>
+          </a>
+        </div>
+        <nav class="header-nav" role="navigation" aria-label="Main navigation">
+          <button class="nav-btn active" data-nav="dashboard" aria-label="Dashboard">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+            </svg>
+            <span>Dashboard</span>
+          </button>
+          <button class="nav-btn" data-nav="tasks" aria-label="Tasks">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 11l3 3L22 4"></path>
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+            </svg>
+            <span>Tasks</span>
+          </button>
+          <button class="nav-btn" data-nav="focus" aria-label="Focus Space">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            <span>Focus</span>
+          </button>
+          <button class="nav-btn" data-nav="plans" aria-label="Daily Plans">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>Plans</span>
+          </button>
+          <button class="nav-btn" data-nav="insights" aria-label="Insights">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="20" x2="18" y2="10"></line>
+              <line x1="12" y1="20" x2="12" y2="4"></line>
+              <line x1="6" y1="20" x2="6" y2="14"></line>
+            </svg>
+            <span>Insights</span>
+          </button>
+        </nav>
+        <div class="header-right">
+          <div class="user-menu">
+            <button class="user-btn" id="user-menu-btn" aria-expanded="false" aria-haspopup="true">
+              <span id="user-name">User</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <div class="user-dropdown hidden" id="user-dropdown" role="menu">
+              <div class="dropdown-item" data-nav="preferences">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="3"></circle>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
+                Preferences
+              </div>
+              <div class="dropdown-item" data-nav="devices">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                  <line x1="8" y1="21" x2="16" y2="21"></line>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                Browser Extension
+              </div>
+              <hr class="dropdown-divider">
+              <button class="dropdown-item danger" id="logout-btn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                  <polyline points="16 17 21 12 16 7"></polyline>
+                  <line x1="21" y1="12" x2="9" y2="12"></line>
+                </svg>
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="main" role="main">
+        <!-- Dashboard View -->
+        <section id="view-dashboard" class="view active" aria-labelledby="dashboard-title">
+          <div class="view-header">
+            <h1 id="dashboard-title">Dashboard</h1>
+            <div class="view-actions">
+              <button class="btn btn-secondary" id="quick-add-task">+ Add Task</button>
+              <button class="btn btn-primary" id="quick-start-focus">▶ Start Focus</button>
+            </div>
+          </div>
+
+          <div class="dashboard-grid">
+            <!-- Current Focus Session -->
+            <div class="card focus-card">
+              <h2>Current Focus</h2>
+              <div id="focus-display">
+                <div class="focus-empty">
+                  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                  </svg>
+                  <p>No active focus session</p>
+                  <button class="btn btn-primary" id="start-first-focus">Start Focus Session</button>
+                </div>
+                <div class="focus-active hidden">
+                  <div class="focus-task-info">
+                    <span class="focus-task-title" id="focus-task-title"></span>
+                    <span class="focus-state" id="focus-state"></span>
+                  </div>
+                  <div class="timer-display" id="timer-display">00:00</div>
+                  <div class="focus-actions">
+                    <button class="btn btn-secondary" id="pause-focus-btn">⏸ Pause</button>
+                    <button class="btn btn-danger" id="finish-focus-btn">✓ Finish</button>
+                    <button class="btn btn-ghost" id="checkpoint-btn">📝 Note</button>
+                  </div>
+                  <div class="focus-progress">
+                    <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+                    <span class="progress-text" id="progress-text">0 / 25 min</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Today's Stats -->
+            <div class="card stats-card">
+              <h2>Today</h2>
+              <div class="stats-grid">
+                <div class="stat">
+                  <span class="stat-value" id="stat-recorded">0</span>
+                  <span class="stat-label">Recorded min</span>
+                </div>
+                <div class="stat">
+                  <span class="stat-value" id="stat-browser">0</span>
+                  <span class="stat-label">Browser active</span>
+                </div>
+                <div class="stat">
+                  <span class="stat-value" id="stat-tasks">0</span>
+                  <span class="stat-label">Tasks done</span>
+                </div>
+                <div class="stat">
+                  <span class="stat-value" id="stat-postponed">0</span>
+                  <span class="stat-label">Postponed</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Recent Tasks -->
+            <div class="card recent-card">
+              <div class="card-header">
+                <h2>Recent Tasks</h2>
+                <a href="#" data-nav="tasks" class="view-all">View all</a>
+              </div>
+              <div id="recent-tasks-list" class="task-list"></div>
+            </div>
+
+            <!-- Upcoming Plan -->
+            <div class="card plan-card">
+              <h2>Today's Plan</h2>
+              <div id="today-plan" class="plan-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tasks View -->
+        <section id="view-tasks" class="view" aria-labelledby="tasks-title">
+          <div class="view-header">
+            <h1 id="tasks-title">Tasks</h1>
+            <button class="btn btn-primary" id="new-task-btn">+ New Task</button>
+          </div>
+          <div class="tasks-toolbar">
+            <select id="task-filter-status" class="filter-select">
+              <option value="">All statuses</option>
+              <option value="incomplete">Incomplete</option>
+              <option value="in_progress">In progress</option>
+              <option value="paused">Paused</option>
+              <option value="postponed">Postponed</option>
+              <option value="completed">Completed</option>
+            </select>
+            <select id="task-filter-project" class="filter-select">
+              <option value="">All projects</option>
+            </select>
+            <input type="text" id="task-search" placeholder="Search tasks..." class="search-input">
+          </div>
+          <div id="tasks-list" class="task-list"></div>
+        </section>
+
+        <!-- Focus View -->
+        <section id="view-focus" class="view" aria-labelledby="focus-title">
+          <div class="view-header">
+            <h1 id="focus-title">Focus Space</h1>
+          </div>
+          <div id="focus-space">
+            <div class="focus-setup" id="focus-setup">
+              <div class="card">
+                <h2>Start a Focus Session</h2>
+                <form id="focus-start-form">
+                  <div class="field">
+                    <label for="focus-task-select">Task</label>
+                    <select id="focus-task-select" required>
+                      <option value="">Select a task...</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="focus-duration">Target duration (minutes)</label>
+                    <input type="number" id="focus-duration" min="5" max="240" value="25" required>
+                  </div>
+                  <button type="submit" class="btn btn-primary">Start Focus</button>
+                </form>
+              </div>
+            </div>
+            <div class="focus-active hidden" id="focus-active">
+              <div class="focus-timer-card card">
+                <div class="focus-task-info">
+                  <span class="focus-task-title" id="focus-active-title"></span>
+                  <span class="focus-state" id="focus-active-state"></span>
+                </div>
+                <div class="timer-display large" id="focus-timer">00:00</div>
+                <div class="focus-actions">
+                  <button class="btn btn-secondary" id="focus-pause-btn">⏸ Pause</button>
+                  <button class="btn btn-primary" id="focus-resume-btn" hidden>▶ Resume</button>
+                  <button class="btn btn-danger" id="focus-finish-btn">✓ Finish</button>
+                  <button class="btn btn-ghost" id="focus-checkpoint-btn">📝 Add Checkpoint</button>
+                </div>
+                <div class="focus-progress">
+                  <div class="progress-bar"><div class="progress-fill" id="focus-progress-fill"></div></div>
+                  <span class="progress-text" id="focus-progress-text">0 / 25 min</span>
+                </div>
+                <div class="session-segments">
+                  <h4>Work Segments</h4>
+                  <ul id="segments-list"></ul>
+                </div>
+              </div>
+              <div class="card">
+                <h3>Checkpoints</h3>
+                <form id="checkpoint-form" class="hidden">
+                  <textarea id="checkpoint-note" placeholder="What's the next step? What did you just finish?" rows="3"></textarea>
+                  <button type="submit" class="btn btn-primary">Save Checkpoint</button>
+                </form>
+                <ul id="checkpoints-list" class="checkpoints-list"></ul>
+              </div>
+            </div>
+            <div class="focus-history card">
+              <h3>Recent Sessions</h3>
+              <ul id="focus-history-list" class="history-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- Plans View -->
+        <section id="view-plans" class="view" aria-labelledby="plans-title">
+          <div class="view-header">
+            <h1 id="plans-title">Daily Plans</h1>
+            <button class="btn btn-primary" id="new-plan-btn">+ Create Plan</button>
+          </div>
+          <div id="plans-list" class="plans-list"></div>
+        </section>
+
+        <!-- Insights View -->
+        <section id="view-insights" class="view" aria-labelledby="insights-title">
+          <div class="view-header">
+            <h1 id="insights-title">Insights</h1>
+            <div class="view-actions">
+              <input type="date" id="insights-date" class="date-input">
+              <button class="btn btn-secondary" id="insights-weekly">Weekly</button>
+            </div>
+          </div>
+          <div id="insights-content">
+            <div class="card insights-card">
+              <h2>Daily Report</h2>
+              <div id="daily-report" class="report-content">
+                <p class="placeholder">Select a date to view your report.</p>
+              </div>
+            </div>
+            <div class="card insights-card">
+              <h2>Hourly Activity</h2>
+              <div id="hourly-chart" class="chart-container"></div>
+            </div>
+            <div class="card insights-card">
+              <h2>Domain Breakdown</h2>
+              <div id="domain-chart" class="chart-container"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Preferences View -->
+        <section id="view-preferences" class="view" aria-labelledby="prefs-title">
+          <div class="view-header">
+            <h1 id="prefs-title">Preferences</h1>
+          </div>
+          <form id="preferences-form">
+            <div class="card">
+              <h2>Display</h2>
+              <div class="pref-row">
+                <label class="toggle">
+                  <input type="checkbox" id="pref-quiet" name="quiet_overview">
+                  <span class="toggle-slider"></span>
+                  <span>Quiet overview (reduce visual density)</span>
+                </label>
+              </div>
+              <div class="pref-row">
+                <label class="toggle">
+                  <input type="checkbox" id="pref-reduced-motion" name="reduced_motion">
+                  <span class="toggle-slider"></span>
+                  <span>Reduced motion</span>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary">Save preferences</button>
+            </div>
+          </form>
+          <div class="card">
+            <h2>Account</h2>
+            <p id="account-email"></p>
+            <p id="account-timezone"></p>
+            <button class="btn btn-danger" id="delete-account-btn">Delete Account</button>
+          </div>
+        </section>
+
+        <!-- Devices View -->
+        <section id="view-devices" class="view" aria-labelledby="devices-title">
+          <div class="view-header">
+            <h1 id="devices-title">Browser Extension</h1>
+            <p class="view-subtitle">Pair the Steady Chrome extension to collect browser activity observations</p>
+          </div>
+          <div class="card">
+            <h2>Pair New Device</h2>
+            <div id="pairing-section">
+              <button class="btn btn-primary" id="generate-token-btn">Generate Pairing Token</button>
+              <div id="token-display" class="hidden">
+                <p>Copy this token to the extension:</p>
+                <div class="token-box">
+                  <code id="pairing-token"></code>
+                  <button class="btn btn-ghost copy-btn" id="copy-token-btn">Copy</button>
+                </div>
+                <p class="token-note">Token expires in 30 days. Extension must be paired within this time.</p>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Paired Devices</h2>
+            <ul id="devices-list" class="devices-list"></ul>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Modals -->
+    <div class="modal-overlay hidden" id="modal-overlay"></div>
+    <div class="modal hidden" id="task-modal" role="dialog" aria-labelledby="task-modal-title" aria-modal="true">
+      <div class="modal-content">
+        <header class="modal-header">
+          <h2 id="task-modal-heading">New Task</h2>
+          <button class="modal-close" id="task-modal-close" aria-label="Close">&times;</button>
+        </header>
+        <form id="task-form">
+          <input type="hidden" id="task-modal-id">
+          <input type="hidden" id="task-modal-version">
+          <div class="field">
+            <label for="task-modal-title">Title</label>
+            <input type="text" id="task-modal-title" name="title" required maxlength="255">
+          </div>
+          <div class="field">
+            <label for="task-modal-project">Project</label>
+            <select id="task-modal-project" name="project_id">
+              <option value="">No project</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="task-modal-parent">Parent Task (for subtasks)</label>
+            <select id="task-modal-parent" name="parent_task_id">
+              <option value="">No parent</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="task-modal-status">Status</label>
+            <select id="task-modal-status" name="status">
+              <option value="incomplete">Incomplete</option>
+              <option value="in_progress">In progress</option>
+              <option value="paused">Paused</option>
+              <option value="postponed">Postponed</option>
+              <option value="completed">Completed</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="task-modal-estimate">Estimated minutes</label>
+            <input type="number" id="task-modal-estimate" name="estimate_minutes" min="1" max="1440" value="30">
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="task-modal-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="plan-modal" role="dialog" aria-labelledby="plan-modal-title" aria-modal="true">
+      <div class="modal-content">
+        <header class="modal-header">
+          <h2 id="plan-modal-title">Create Daily Plan</h2>
+          <button class="modal-close" id="plan-modal-close" aria-label="Close">&times;</button>
+        </header>
+        <form id="plan-form">
+          <div class="field">
+            <label for="plan-modal-date">Date</label>
+            <input type="date" id="plan-modal-date" name="plan_date" required>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="plan-modal-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary">Create Plan</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="plan-detail-modal" role="dialog" aria-labelledby="plan-detail-title" aria-modal="true">
+      <div class="modal-content large">
+        <header class="modal-header">
+          <h2 id="plan-detail-title">Plan Details</h2>
+          <button class="modal-close" id="plan-detail-close" aria-label="Close">&times;</button>
+        </header>
+        <div id="plan-detail-content"></div>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="checkpoint-modal" role="dialog" aria-labelledby="checkpoint-modal-title" aria-modal="true">
+      <div class="modal-content">
+        <header class="modal-header">
+          <h2 id="checkpoint-modal-title">Add Checkpoint</h2>
+          <button class="modal-close" id="checkpoint-modal-close" aria-label="Close">&times;</button>
+        </header>
+        <form id="checkpoint-form-modal">
+          <input type="hidden" id="checkpoint-task-id">
+          <div class="field">
+            <label for="checkpoint-note-modal">Note</label>
+            <textarea id="checkpoint-note-modal" rows="4" placeholder="What's the next step? What context will help you resume?" required></textarea>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="checkpoint-modal-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Checkpoint</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="confirm-modal" role="dialog" aria-labelledby="confirm-title" aria-modal="true">
+      <div class="modal-content">
+        <header class="modal-header">
+          <h2 id="confirm-title">Confirm</h2>
+        </header>
+        <p id="confirm-message"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="confirm-cancel">Cancel</button>
+          <button type="button" class="btn btn-danger" id="confirm-ok">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

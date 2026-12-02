@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Steady Focus Observer</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --color-bg: #f8fafc;
+      --color-bg-elevated: #ffffff;
+      --color-border: #e2e8f0;
+      --color-text: #1e293b;
+      --color-text-muted: #64748b;
+      --color-primary: #2563eb;
+      --color-primary-hover: #1d4ed8;
+      --color-primary-light: #dbeafe;
+      --color-danger: #dc2626;
+      --color-danger-light: #fef2f2;
+      --color-success: #16a34a;
+      --color-success-light: #f0fdf4;
+      --color-warning: #d97706;
+      --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+      --shadow-md: 0 4px 6px -1px rgba(0,0,0,0.1);
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 20px;
+      --text-sm: 13px;
+      --text-base: 15px;
+      --text-lg: 17px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --color-bg: #0f172a;
+        --color-bg-elevated: #1e293b;
+        --color-border: #334155;
+        --color-text: #f1f5f9;
+        --color-text-muted: #94a3b8;
+        --color-primary: #3b82f6;
+        --color-primary-hover: #60a5fa;
+        --color-primary-light: #1e3a5f;
+        --color-danger: #ef4444;
+        --color-danger-light: #450a0a;
+        --color-success: #22c55e;
+        --color-success-light: #052e16;
+        --shadow-sm: 0 1px 2px rgba(0,0,0,0.3);
+        --shadow-md: 0 4px 6px -1px rgba(0,0,0,0.4);
+      }
+    }
+
+    body {
+      font-family: var(--font-sans);
+      font-size: var(--text-base);
+      color: var(--color-text);
+      background: var(--color-bg);
+      width: 360px;
+      min-height: 400px;
+    }
+
+    .container {
+      padding: var(--space-4);
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+      margin-bottom: var(--space-4);
+      padding-bottom: var(--space-3);
+      border-bottom: 1px solid var(--color-border);
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      color: var(--color-primary);
+      font-weight: 700;
+      font-size: var(--text-lg);
+    }
+
+    .logo svg {
+      width: 28px;
+      height: 28px;
+    }
+
+    .status {
+      padding: var(--space-3);
+      border-radius: var(--radius-md);
+      margin-bottom: var(--space-4);
+    }
+
+    .status.paired {
+      background: var(--color-success-light);
+      border: 1px solid var(--color-success);
+    }
+
+    .status.unpaired {
+      background: var(--color-bg-elevated);
+      border: 1px solid var(--color-border);
+    }
+
+    .status.revoked {
+      background: var(--color-danger-light);
+      border: 1px solid var(--color-danger);
+    }
+
+    .status-header {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      margin-bottom: var(--space-2);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+
+    .status-dot.active { background: var(--color-success); }
+    .status-dot.inactive { background: var(--color-text-muted); }
+    .status-dot.revoked { background: var(--color-danger); }
+
+    .status-title {
+      font-weight: 600;
+    }
+
+    .status-detail {
+      font-size: var(--text-sm);
+      color: var(--color-text-muted);
+    }
+
+    .section {
+      margin-bottom: var(--space-4);
+    }
+
+    .section-title {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: var(--space-2);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-2);
+      width: 100%;
+      padding: var(--space-2) var(--space-4);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      font-family: inherit;
+      border: none;
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      transition: all 150ms ease;
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--color-primary);
+      color: white;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--color-primary-hover);
+    }
+
+    .btn-secondary {
+      background: var(--color-bg-elevated);
+      color: var(--color-text);
+      border: 1px solid var(--color-border);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--color-bg);
+    }
+
+    .btn-danger {
+      background: var(--color-danger);
+      color: white;
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: #b91c1c;
+    }
+
+    .input-group {
+      display: flex;
+      gap: var(--space-2);
+      margin-bottom: var(--space-3);
+    }
+
+    .input-group input {
+      flex: 1;
+      padding: var(--space-2) var(--space-3);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      background: var(--color-bg-elevated);
+      color: var(--color-text);
+      font-size: var(--text-sm);
+      font-family: inherit;
+    }
+
+    .input-group input:focus {
+      outline: none;
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 3px var(--color-primary-light);
+    }
+
+    .toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: var(--space-2) 0;
+    }
+
+    .toggle-label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .toggle-title {
+      font-weight: 500;
+    }
+
+    .toggle-desc {
+      font-size: var(--text-sm);
+      color: var(--color-text-muted);
+    }
+
+    .toggle-switch {
+      width: 44px;
+      height: 24px;
+      background: var(--color-border);
+      border-radius: 9999px;
+      position: relative;
+      transition: background 150ms ease;
+      cursor: pointer;
+    }
+
+    .toggle-switch.active {
+      background: var(--color-primary);
+    }
+
+    .toggle-switch::before {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 20px;
+      height: 20px;
+      background: white;
+      border-radius: 50%;
+      box-shadow: var(--shadow-sm);
+      transition: transform 150ms ease;
+    }
+
+    .toggle-switch.active::before {
+      transform: translateX(20px);
+    }
+
+    .current-activity {
+      background: var(--color-bg-elevated);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: var(--space-3);
+    }
+
+    .activity-item {
+      display: flex;
+      justify-content: space-between;
+      padding: var(--space-1) 0;
+      font-size: var(--text-sm);
+    }
+
+    .activity-item:not(:last-child) {
+      border-bottom: 1px solid var(--color-border);
+    }
+
+    .activity-label {
+      color: var(--color-text-muted);
+    }
+
+    .activity-value {
+      font-weight: 500;
+      font-family: 'SF Mono', 'Fira Code', monospace;
+    }
+
+    .activity-value.active { color: var(--color-success); }
+    .activity-value.idle { color: var(--color-warning); }
+
+    .divider {
+      height: 1px;
+      background: var(--color-border);
+      margin: var(--space-4) 0;
+    }
+
+    .footer {
+      display: flex;
+      gap: var(--space-2);
+    }
+
+    .footer .btn {
+      flex: 1;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .error {
+      background: var(--color-danger-light);
+      color: var(--color-danger);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-md);
+      font-size: var(--text-sm);
+      margin-bottom: var(--space-3);
+    }
+
+    .success {
+      background: var(--color-success-light);
+      color: var(--color-success);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-md);
+      font-size: var(--text-sm);
+      margin-bottom: var(--space-3);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+        Steady
+      </div>
+    </div>
+
+    <div id="error-message" class="error hidden"></div>
+    <div id="success-message" class="success hidden"></div>
+
+    <!-- Unpaired State -->
+    <div id="unpaired-view">
+      <div class="status unpaired">
+        <div class="status-header">
+          <div class="status-dot inactive"></div>
+          <span class="status-title">Not Paired</span>
+        </div>
+        <p class="status-detail">Enter a pairing token from the Steady web dashboard to connect this browser.</p>
+      </div>
+
+      <div class="section">
+        <label class="section-title">Pairing Token</label>
+        <div class="input-group">
+          <input type="text" id="pairing-token" placeholder="Paste token here" autocomplete="off">
+        </div>
+        <button class="btn btn-primary" id="pair-btn">Pair Device</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="section">
+        <label class="section-title">API Endpoint</label>
+        <div class="input-group">
+          <input type="url" id="api-endpoint" placeholder="https://api.steady.app" value="http://localhost:3000">
+        </div>
+        <button class="btn btn-secondary" id="save-config-btn">Save</button>
+      </div>
+    </div>
+
+    <!-- Paired State -->
+    <div id="paired-view" class="hidden">
+      <div class="status paired">
+        <div class="status-header">
+          <div class="status-dot" id="status-dot"></div>
+          <span class="status-title" id="status-title">Connected</span>
+        </div>
+        <p class="status-detail" id="status-detail">Device paired • Tracking <span id="tracking-status">enabled</span></p>
+      </div>
+
+      <div class="section">
+        <label class="section-title">Consent</label>
+        <div class="toggle">
+          <div class="toggle-label">
+            <span class="toggle-title">Browser Activity Tracking</span>
+            <span class="toggle-desc" id="tracking-desc">Allow Steady to observe active tabs and domains</span>
+          </div>
+          <div class="toggle-switch" id="consent-toggle" role="switch" aria-checked="false"></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <label class="section-title">Current Activity</label>
+        <div class="current-activity">
+          <div class="activity-item">
+            <span class="activity-label">Domain</span>
+            <span class="activity-value" id="current-domain">—</span>
+          </div>
+          <div class="activity-item">
+            <span class="activity-label">State</span>
+            <span class="activity-value" id="current-state">—</span>
+          </div>
+          <div class="activity-item">
+            <span class="activity-label">Epoch</span>
+            <span class="activity-value" id="current-epoch">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="footer">
+        <button class="btn btn-secondary" id="open-dashboard-btn">Open Dashboard</button>
+        <button class="btn btn-danger" id="revoke-btn">Revoke Access</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
