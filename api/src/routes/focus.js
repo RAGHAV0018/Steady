@@ -1,9 +1,52 @@
 const express = require('express');
-const { query, getClient } = require('../db');
+const { query, getClient, connectMongo, getMongo } = require('../db');
 const { startFocusSchema, pauseFocusSchema, resumeFocusSchema, finishFocusSchema, createCheckpointSchema } = require('../validation');
 const { hashToken } = require('../security');
 
 const router = express.Router();
+
+// Non-blocking mirror of pending outbox events to MongoDB
+async function flushOutboxEvents() {
+  try {
+    await connectMongo();
+    const mongoDb = getMongo();
+    if (!mongoDb) return;
+
+    const pending = await query(
+      `SELECT id, user_id, task_event_id, payload, created_at
+       FROM outbox_events
+       WHERE processed = FALSE
+       ORDER BY created_at ASC
+       LIMIT 50`
+    );
+    if (pending.rows.length === 0) return;
+
+    const ops = pending.rows.map((row) => ({
+      updateOne: {
+        filter: { outbox_id: row.id },
+        update: {
+          $setOnInsert: {
+            outbox_id: row.id,
+            user_id: row.user_id,
+            task_event_id: row.task_event_id,
+            payload: row.payload,
+            created_at: row.created_at,
+          },
+        },
+        upsert: true,
+      },
+    }));
+    await mongoDb.collection('task_events').bulkWrite(ops, { ordered: false });
+
+    const ids = pending.rows.map((r) => r.id);
+    await query(
+      `UPDATE outbox_events SET processed = TRUE, processed_at = NOW() WHERE id = ANY($1::uuid[])`,
+      [ids]
+    );
+  } catch (err) {
+    console.warn('Outbox flush skipped:', err.message);
+  }
+}
 
 // Middleware to authenticate user
 async function requireAuth(req, res, next) {
@@ -94,6 +137,21 @@ router.post('/start', requireAuth, async (req, res) => {
     // Acquire advisory lock for this user (prevents concurrent session creation)
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`focus_start_${req.user.id}`]);
 
+    // Check for duplicate request key first (idempotency scoped to user)
+    const duplicate = await client.query(
+      `SELECT * FROM focus_sessions WHERE user_id = $1 AND request_key = $2`,
+      [req.user.id, request_key]
+    );
+    if (duplicate.rows.length > 0) {
+      const dupSession = duplicate.rows[0];
+      const dupSegments = await client.query(
+        `SELECT * FROM work_segments WHERE user_id = $1 AND session_id = $2 ORDER BY started_at ASC`,
+        [req.user.id, dupSession.id]
+      );
+      await client.query('COMMIT');
+      return res.json({ session: { ...dupSession, segments: dupSegments.rows }, duplicate: true });
+    }
+
     // Check if user already has an unfinished session (enforced by partial unique index too)
     const existing = await client.query(
       `SELECT * FROM focus_sessions
@@ -107,16 +165,6 @@ router.post('/start', requireAuth, async (req, res) => {
         error: 'Finish your current focus session first',
         session: existing.rows[0],
       });
-    }
-
-    // Check for duplicate request key (idempotency)
-    const duplicate = await client.query(
-      `SELECT * FROM focus_sessions WHERE request_key = $1`,
-      [request_key]
-    );
-    if (duplicate.rows.length > 0) {
-      await client.query('COMMIT');
-      return res.json({ session: duplicate.rows[0], duplicate: true });
     }
 
     // Update task status and first_start_at if needed
@@ -163,6 +211,7 @@ router.post('/start', requireAuth, async (req, res) => {
     );
 
     await client.query('COMMIT');
+    flushOutboxEvents().catch(() => {});
 
     res.status(201).json({ session: { ...session, segments: [segment] } });
   } catch (e) {
@@ -225,8 +274,13 @@ router.post('/pause', requireAuth, async (req, res) => {
       [req.user.id, session.task_id, JSON.stringify({ state: 'active' }), JSON.stringify({ state: 'paused' })]
     );
 
+    const segmentsRes = await client.query(
+      `SELECT * FROM work_segments WHERE user_id = $1 AND session_id = $2 ORDER BY started_at ASC`,
+      [req.user.id, session_id]
+    );
+
     await client.query('COMMIT');
-    res.json({ success: true });
+    res.json({ success: true, segments: segmentsRes.rows });
   } catch (e) {
     await client.query('ROLLBACK');
     throw e;
@@ -295,8 +349,13 @@ router.post('/resume', requireAuth, async (req, res) => {
       [req.user.id, session.task_id, JSON.stringify({ state: 'paused' }), JSON.stringify({ state: 'active' })]
     );
 
+    const segmentsRes = await client.query(
+      `SELECT * FROM work_segments WHERE user_id = $1 AND session_id = $2 ORDER BY started_at ASC`,
+      [req.user.id, session_id]
+    );
+
     await client.query('COMMIT');
-    res.json({ success: true });
+    res.json({ success: true, segments: segmentsRes.rows });
   } catch (e) {
     await client.query('ROLLBACK');
     throw e;
@@ -330,6 +389,15 @@ router.post('/finish', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'Session not found or invalid request key' });
     }
     const session = sessionRes.rows[0];
+
+    if (session.state === 'completed') {
+      await client.query('COMMIT');
+      return res.json({ success: true, task_title: session.task_title, duplicate: true });
+    }
+    if (session.state === 'abandoned') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Session was abandoned' });
+    }
 
     // Close current work segment
     await client.query(

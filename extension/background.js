@@ -25,6 +25,7 @@ let state = {
   currentTabUrl: null,
   currentTabTitle: null,
   currentDomain: null,
+  currentSegmentStart: null,
   lastActiveTime: Date.now(),
   isIdle: false,
   eventBuffer: [],
@@ -96,6 +97,7 @@ async function clearState() {
     currentTabUrl: null,
     currentTabTitle: null,
     currentDomain: null,
+    currentSegmentStart: null,
     lastActiveTime: Date.now(),
     isIdle: false,
     eventBuffer: [],
@@ -209,7 +211,7 @@ async function handleAuthFailure() {
   stopObservation();
   await clearState();
   // Notify popup if open
-  chrome.runtime.sendMessage({ type: 'AUTH_FAILURE' });
+  chrome.runtime.sendMessage({ type: 'AUTH_FAILURE' }).catch(() => {});
 }
 
 // ============================================
@@ -306,14 +308,16 @@ async function updateCurrentTab() {
     const domainChanged = newDomain !== state.currentDomain;
 
     if (urlChanged || domainChanged) {
+      const nowIso = new Date().toISOString();
       // End previous interval if any
-      if (state.currentTabUrl) {
+      if (state.currentTabUrl && state.currentSegmentStart) {
         const event = createActivityEvent('interval', {
           state: state.isIdle ? 'idle' : 'active',
           url: state.currentTabUrl,
           title: state.currentTabTitle,
           domain: state.currentDomain,
-          end: new Date().toISOString(),
+          start: state.currentSegmentStart,
+          end: nowIso,
         });
         bufferEvent(event);
       }
@@ -322,16 +326,9 @@ async function updateCurrentTab() {
       state.currentTabUrl = newUrl;
       state.currentTabTitle = newTitle;
       state.currentDomain = newDomain;
+      state.currentSegmentStart = nowIso;
       state.lastActiveTime = Date.now();
       state.isIdle = false;
-
-      const event = createActivityEvent('interval', {
-        state: 'active',
-        url: newUrl,
-        title: newTitle,
-        domain: newDomain,
-      });
-      bufferEvent(event);
     }
   } catch (err) {
     // Tab might have been closed
@@ -339,6 +336,7 @@ async function updateCurrentTab() {
     state.currentTabUrl = null;
     state.currentTabTitle = null;
     state.currentDomain = null;
+    state.currentSegmentStart = null;
   }
 }
 
@@ -365,6 +363,7 @@ async function checkIdle() {
   state.isIdle = idleTime >= CONFIG.IDLE_THRESHOLD_MS;
 
   if (state.isIdle !== wasIdle) {
+    const nowIso = new Date().toISOString();
     const event = createActivityEvent('idle_change', {
       idle: state.isIdle,
       idle_duration_ms: idleTime,
@@ -373,43 +372,18 @@ async function checkIdle() {
     });
     bufferEvent(event);
 
-    if (state.isIdle) {
-      // End active interval, start idle interval
+    if (state.currentSegmentStart) {
       const endEvent = createActivityEvent('interval', {
-        state: 'active',
+        state: wasIdle ? 'idle' : 'active',
         url: state.currentTabUrl,
         title: state.currentTabTitle,
         domain: state.currentDomain,
-        end: new Date().toISOString(),
+        start: state.currentSegmentStart,
+        end: nowIso,
       });
       bufferEvent(endEvent);
-
-      const idleEvent = createActivityEvent('interval', {
-        state: 'idle',
-        url: state.currentTabUrl,
-        title: state.currentTabTitle,
-        domain: state.currentDomain,
-      });
-      bufferEvent(idleEvent);
-    } else {
-      // End idle interval, start active interval
-      const endEvent = createActivityEvent('interval', {
-        state: 'idle',
-        url: state.currentTabUrl,
-        title: state.currentTabTitle,
-        domain: state.currentDomain,
-        end: new Date().toISOString(),
-      });
-      bufferEvent(endEvent);
-
-      const activeEvent = createActivityEvent('interval', {
-        state: 'active',
-        url: state.currentTabUrl,
-        title: state.currentTabTitle,
-        domain: state.currentDomain,
-      });
-      bufferEvent(activeEvent);
     }
+    state.currentSegmentStart = nowIso;
   }
 }
 
@@ -479,20 +453,22 @@ function stopObservation() {
   stopIdleDetection();
   stopHeartbeat();
 
-  // Flush remaining events
-  flushEvents();
-
-  // End current interval
-  if (state.currentTabUrl) {
+  // End current interval before flushing
+  if (state.currentTabUrl && state.currentSegmentStart) {
     const event = createActivityEvent('interval', {
       state: state.isIdle ? 'idle' : 'active',
       url: state.currentTabUrl,
       title: state.currentTabTitle,
       domain: state.currentDomain,
+      start: state.currentSegmentStart,
       end: new Date().toISOString(),
     });
     bufferEvent(event);
+    state.currentSegmentStart = null;
   }
+
+  // Flush remaining events
+  flushEvents();
 
   // Update badge
   chrome.action.setBadgeText({ text: '○' });

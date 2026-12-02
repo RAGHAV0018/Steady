@@ -203,9 +203,12 @@ router.delete('/:planId/tasks/:taskId', requireAuth, async (req, res) => {
 // Freeze plan (trigger prevents unfreezing)
 router.post('/:id/freeze', requireAuth, async (req, res) => {
   const { id } = req.params;
-  const parsed = freezePlanSchema.safeParse(req.body);
+  const parsed = freezePlanSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() });
+  }
+  if (parsed.data.plan_id && parsed.data.plan_id !== id) {
+    return res.status(400).json({ error: 'Plan ID mismatch' });
   }
 
   const result = await query(
@@ -221,6 +224,9 @@ router.post('/:id/freeze', requireAuth, async (req, res) => {
 // Get first (original) plan for a date (for completion report)
 router.get('/original/:date', requireAuth, async (req, res) => {
   const { date } = req.params;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return res.status(400).json({ error: 'Invalid date format. Expected YYYY-MM-DD.' });
+  }
   const result = await query(
     `SELECT * FROM daily_plans
      WHERE user_id = $1 AND plan_date = $2

@@ -197,11 +197,12 @@ router.patch('/preferences', async (req, res) => {
   }
 
   await query(
-    `UPDATE user_preferences SET
-     quiet_overview = COALESCE($1, quiet_overview),
-     reduced_motion = COALESCE($2, reduced_motion),
-     updated_at = NOW()
-     WHERE user_id = $3`,
+    `INSERT INTO user_preferences (user_id, quiet_overview, reduced_motion, updated_at)
+     VALUES ($3, COALESCE($1, FALSE), COALESCE($2, FALSE), NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       quiet_overview = COALESCE($1, user_preferences.quiet_overview),
+       reduced_motion = COALESCE($2, user_preferences.reduced_motion),
+       updated_at = NOW()`,
     [parsed.data.quiet_overview, parsed.data.reduced_motion, user.id]
   );
 
@@ -220,13 +221,14 @@ router.delete('/account', async (req, res, next) => {
   const client = await getClient();
   try {
     await client.query('BEGIN');
-    await getMongo().collection('activity_events').deleteMany({ user_id: user.id });
     const result = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [user.id]);
     if (result.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Account not found' });
     }
     await client.query('COMMIT');
+    await getMongo().collection('activity_events').deleteMany({ user_id: user.id });
+    await getMongo().collection('task_events').deleteMany({ user_id: user.id });
     res.clearCookie('session_token');
     res.json({ success: true });
   } catch (error) {

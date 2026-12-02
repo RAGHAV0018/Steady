@@ -25,50 +25,61 @@ async function requireAuth(req, res, next) {
 
 // Helper: Get day boundaries in user's timezone
 function getDayBounds(userTimeZone, dateStr) {
-  const dt = DateTime.fromISO(dateStr, { zone: userTimeZone }).startOf('day');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const zone = DateTime.local().setZone(userTimeZone).isValid ? userTimeZone : 'UTC';
+  const dt = DateTime.fromISO(dateStr, { zone }).startOf('day');
+  if (!dt.isValid) return null;
   const start = dt.toUTC().toISO();
   const end = dt.plus({ days: 1 }).toUTC().toISO();
-  return { start, end, localDate: dt.toISODate() };
+  return { start, end, localDate: dt.toISODate(), zone };
 }
 
-// Daily Dashboard Report
-router.get('/daily/:date', requireAuth, async (req, res) => {
-  const { date } = req.params;
-  const { start, end, localDate } = getDayBounds(req.user.time_zone, date);
-
-  // 1. Recorded focus segments
-  const segmentsRes = await query(
-    `SELECT ws.started_at, ws.ended_at, fs.task_id, t.title as task_title
-     FROM work_segments ws
-     JOIN focus_sessions fs ON fs.user_id = ws.user_id AND fs.id = ws.session_id
-     JOIN tasks t ON t.user_id = fs.user_id AND t.id = fs.task_id
-     WHERE ws.user_id = $1 AND ws.started_at >= $2 AND ws.started_at < $3
-     ORDER BY ws.started_at`,
-    [req.user.id, start, end]
-  );
-
-  // Calculate recorded work (union of intervals)
-  let recordedMinutes = 0;
-  const intervals = segmentsRes.rows
+// Helper: Merge overlapping intervals clipped to [boundStartMs, boundEndMs]
+function calculateMergedMinutes(segments, boundStartMs, boundEndMs) {
+  const intervals = segments
     .filter(s => s.ended_at)
     .map(s => ({
-      start: DateTime.fromISO(s.started_at.toISOString()),
-      end: DateTime.fromISO(s.ended_at.toISOString()),
+      start: Math.max(new Date(s.started_at).getTime(), boundStartMs),
+      end: Math.min(new Date(s.ended_at).getTime(), boundEndMs),
     }))
+    .filter(iv => iv.end > iv.start)
     .sort((a, b) => a.start - b.start);
 
-  // Merge overlapping intervals
   const merged = [];
   for (const iv of intervals) {
     if (merged.length === 0 || iv.start > merged[merged.length - 1].end) {
       merged.push({ ...iv });
     } else {
-      merged[merged.length - 1].end = DateTime.max(merged[merged.length - 1].end, iv.end);
+      merged[merged.length - 1].end = Math.max(merged[merged.length - 1].end, iv.end);
     }
   }
-  recordedMinutes = Math.round(
-    merged.reduce((sum, iv) => sum + iv.end.diff(iv.start, 'minutes').minutes, 0)
+  return Math.round(merged.reduce((sum, iv) => sum + (iv.end - iv.start) / 60000, 0));
+}
+
+// Daily Dashboard Report
+router.get('/daily/:date', requireAuth, async (req, res) => {
+  const { date } = req.params;
+  const bounds = getDayBounds(req.user.time_zone, date);
+  if (!bounds) {
+    return res.status(400).json({ error: 'Invalid date format. Expected YYYY-MM-DD.' });
+  }
+  const { start, end, localDate, zone } = bounds;
+  const boundStartMs = Date.parse(start);
+  const boundEndMs = Date.parse(end);
+
+  // 1. Recorded focus segments overlapping the day
+  const segmentsRes = await query(
+    `SELECT ws.started_at, ws.ended_at, fs.task_id, t.title as task_title
+     FROM work_segments ws
+     JOIN focus_sessions fs ON fs.user_id = ws.user_id AND fs.id = ws.session_id
+     JOIN tasks t ON t.user_id = fs.user_id AND t.id = fs.task_id
+     WHERE ws.user_id = $1 AND ws.started_at < $3 AND ws.ended_at > $2
+     ORDER BY ws.started_at`,
+    [req.user.id, start, end]
   );
+
+  // Calculate recorded work (union of intervals)
+  const recordedMinutes = calculateMergedMinutes(segmentsRes.rows, boundStartMs, boundEndMs);
 
   // 2. Browser activity from MongoDB (if available)
   let browserActiveMinutes = 0;
@@ -84,21 +95,29 @@ router.get('/daily/:date', requireAuth, async (req, res) => {
       const events = await mongoDb.collection('activity_events')
         .find({
           user_id: req.user.id,
-          start: { $gte: new Date(start), $lt: new Date(end) },
+          start: { $lt: new Date(end) },
+          $or: [
+            { end: { $gt: new Date(start) } },
+            { end: null, start: { $gte: new Date(start) } },
+          ],
           type: 'interval',
           state: { $in: ['active', 'idle'] },
         })
         .toArray();
 
       for (const e of events) {
-        const s = DateTime.fromJSDate(e.start);
-        const eEnd = e.end ? DateTime.fromJSDate(e.end) : s.plus({ minutes: 1 });
-        const duration = eEnd.diff(s, 'minutes').minutes;
+        const rawStart = DateTime.fromJSDate(e.start, { zone });
+        const rawEnd = e.end ? DateTime.fromJSDate(e.end, { zone }) : rawStart.plus({ minutes: 1 });
+        const sMs = Math.max(rawStart.toMillis(), boundStartMs);
+        const eMs = Math.min(rawEnd.toMillis(), boundEndMs);
+        if (eMs <= sMs) continue;
+
+        const duration = (eMs - sMs) / 60000;
+        const localStart = DateTime.fromMillis(sMs, { zone });
 
         if (e.state === 'active') {
           browserActiveMinutes += duration;
-          const hour = s.hour;
-          hourlyActivity[hour] += duration;
+          hourlyActivity[localStart.hour] += duration;
           if (e.domain) {
             domainTotals[e.domain] = (domainTotals[e.domain] || 0) + duration;
           }
@@ -169,20 +188,9 @@ router.get('/daily/:date', requireAuth, async (req, res) => {
     }
 
     // Recorded work for tasks in this plan
-    const taskIds = planTasksRes.rows.map(r => r.id);
-    let totalRecorded = 0;
-    if (taskIds.length > 0) {
-      const placeholders = taskIds.map((_, i) => `$${i + 4}`).join(',');
-      const recordedRes = await query(
-        `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (ws.ended_at - ws.started_at))), 0) as total_seconds
-         FROM work_segments ws
-         JOIN focus_sessions fs ON fs.user_id = ws.user_id AND fs.id = ws.session_id
-         WHERE ws.user_id = $1 AND ws.started_at >= $2 AND ws.started_at < $3
-           AND fs.task_id IN (${placeholders})`,
-        [req.user.id, start, end, ...taskIds]
-      );
-      totalRecorded = Math.round(recordedRes.rows[0].total_seconds / 60);
-    }
+    const taskIdSet = new Set(planTasksRes.rows.map(r => r.id));
+    const planSegments = segmentsRes.rows.filter(s => taskIdSet.has(s.task_id));
+    const totalRecorded = calculateMergedMinutes(planSegments, boundStartMs, boundEndMs);
 
     planCompletion = {
       total_planned: totalPlanned,
@@ -219,24 +227,39 @@ router.get('/daily/:date', requireAuth, async (req, res) => {
 // Weekly summary
 router.get('/weekly/:date', requireAuth, async (req, res) => {
   const { date } = req.params;
-  const dt = DateTime.fromISO(date, { zone: req.user.time_zone }).startOf('week');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return res.status(400).json({ error: 'Invalid date format. Expected YYYY-MM-DD.' });
+  }
+  const zone = DateTime.local().setZone(req.user.time_zone).isValid ? req.user.time_zone : 'UTC';
+  const parsed = DateTime.fromISO(date, { zone });
+  if (!parsed.isValid) {
+    return res.status(400).json({ error: 'Invalid date.' });
+  }
+
+  const dt = parsed.startOf('week');
   const weekStart = dt.toUTC().toISO();
   const weekEnd = dt.plus({ weeks: 1 }).toUTC().toISO();
+
+  const segRes = await query(
+    `SELECT ws.started_at, ws.ended_at
+     FROM work_segments ws
+     WHERE ws.user_id = $1 AND ws.started_at < $3 AND ws.ended_at > $2
+     ORDER BY ws.started_at`,
+    [req.user.id, weekStart, weekEnd]
+  );
 
   const daily = [];
   for (let i = 0; i < 7; i++) {
     const day = dt.plus({ days: i });
-    const { start, end } = getDayBounds(req.user.time_zone, day.toISODate());
-
-    const segRes = await query(
-      `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (ws.ended_at - ws.started_at))), 0) as seconds
-       FROM work_segments ws
-       WHERE ws.user_id = $1 AND ws.started_at >= $2 AND ws.started_at < $3 AND ws.ended_at IS NOT NULL`,
-      [req.user.id, start, end]
+    const bounds = getDayBounds(zone, day.toISODate());
+    const recordedMinutes = calculateMergedMinutes(
+      segRes.rows,
+      Date.parse(bounds.start),
+      Date.parse(bounds.end)
     );
     daily.push({
       date: day.toISODate(),
-      recorded_minutes: Math.round(segRes.rows[0].seconds / 60),
+      recorded_minutes: recordedMinutes,
     });
   }
 

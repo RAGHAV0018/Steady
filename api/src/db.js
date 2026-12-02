@@ -1,6 +1,9 @@
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
 const { MongoClient } = require('mongodb');
 require('dotenv').config();
+
+// Preserve PostgreSQL DATE (OID 1082) as YYYY-MM-DD strings without local-timezone Date shifting
+types.setTypeParser(1082, (val) => val);
 
 const pool = new Pool({
   host: process.env.POSTGRES_HOST || 'localhost',
@@ -16,13 +19,22 @@ const pool = new Pool({
 let mongoClient = null;
 let mongoDb = null;
 
+function resolveMongoDbName(uri) {
+  try {
+    const pathname = new URL(uri).pathname.replace(/^\//, '');
+    return pathname || 'steady_observations';
+  } catch {
+    return 'steady_observations';
+  }
+}
+
 async function connectMongo() {
   if (mongoDb) return mongoDb;
   const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/steady_observations';
   try {
-    mongoClient = new MongoClient(uri);
+    mongoClient = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
     await mongoClient.connect();
-    mongoDb = mongoClient.db('steady_observations');
+    mongoDb = mongoClient.db(resolveMongoDbName(uri));
 
     // Create collections & indexes for MongoDB observation store
     await mongoDb.collection('activity_events').createIndex(
@@ -33,19 +45,32 @@ async function connectMongo() {
       { expires_at: 1 },
       { expireAfterSeconds: 0 } // TTL Index
     );
+    await mongoDb.collection('task_events').createIndex(
+      { outbox_id: 1 },
+      { unique: true }
+    );
 
     console.log('Connected to MongoDB successfully.');
     return mongoDb;
   } catch (err) {
     console.warn('MongoDB connection warning (running in degraded or SQL-only mode if unavailable):', err.message);
+    mongoClient = null;
+    mongoDb = null;
     return null;
   }
 }
 
+async function closeConnections() {
+  await pool.end();
+  if (mongoClient) {
+    await mongoClient.close();
+    mongoClient = null;
+    mongoDb = null;
+  }
+}
+
 async function query(text, params) {
-  const start = Date.now();
   const res = await pool.query(text, params);
-  const duration = Date.now() - start;
   return res;
 }
 
@@ -59,5 +84,6 @@ module.exports = {
   query,
   getClient,
   connectMongo,
+  closeConnections,
   getMongo: () => mongoDb,
 };

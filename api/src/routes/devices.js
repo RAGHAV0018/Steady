@@ -76,11 +76,40 @@ router.post('/pair/token', requireAuth, async (req, res) => {
 // Dashboard: Revoke device
 router.delete('/:id', requireAuth, async (req, res) => {
   const { id } = req.params;
-  await query(
-    `UPDATE devices SET revoked = TRUE WHERE user_id = $1 AND id = $2`,
-    [req.user.id, id]
-  );
-  res.json({ success: true });
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+
+    const devRes = await client.query(
+      `UPDATE devices SET consent_state = FALSE, revoked = TRUE
+       WHERE user_id = $1 AND id = $2
+       RETURNING id`,
+      [req.user.id, id]
+    );
+    if (devRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Device not found' });
+    }
+
+    const epochRes = await client.query(
+      `SELECT COALESCE(MAX(epoch), 0) + 1 as next_epoch
+       FROM consent_events WHERE user_id = $1 AND device_id = $2`,
+      [req.user.id, id]
+    );
+    await client.query(
+      `INSERT INTO consent_events (user_id, device_id, granted, epoch)
+       VALUES ($1, $2, FALSE, $3)`,
+      [req.user.id, id, epochRes.rows[0].next_epoch]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true });
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
 });
 
 // Extension: Pair with token (creates device record if valid)
@@ -183,6 +212,15 @@ router.post('/events', requireDeviceAuth, async (req, res) => {
     return res.status(400).json({ error: 'No events provided' });
   }
 
+  // Fetch current consent epoch once for this device
+  const epochRes = await query(
+    `SELECT epoch FROM consent_events
+     WHERE user_id = $1 AND device_id = $2
+     ORDER BY epoch DESC LIMIT 1`,
+    [req.device.user_id, req.device.id]
+  );
+  const currentEpoch = epochRes.rows[0]?.epoch || 0;
+
   // Validate all events
   const validatedEvents = [];
   for (const event of events) {
@@ -190,14 +228,6 @@ router.post('/events', requireDeviceAuth, async (req, res) => {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid event', details: parsed.error.flatten() });
     }
-    // Verify epoch matches
-    const epochRes = await query(
-      `SELECT epoch FROM consent_events
-       WHERE user_id = $1 AND device_id = $2
-       ORDER BY epoch DESC LIMIT 1`,
-      [req.device.user_id, req.device.id]
-    );
-    const currentEpoch = epochRes.rows[0]?.epoch || 0;
     if (parsed.data.epoch !== currentEpoch) {
       return res.status(409).json({ error: 'Consent epoch mismatch. Re-pair device.' });
     }
@@ -254,8 +284,8 @@ router.post('/revoke', requireDeviceAuth, async (req, res) => {
     const epoch = epochRes.rows[0].next_epoch;
 
     await client.query(
-      `UPDATE devices SET consent_state = FALSE, revoked = TRUE WHERE id = $1`,
-      [req.device.id]
+      `UPDATE devices SET consent_state = FALSE, revoked = TRUE WHERE user_id = $1 AND id = $2`,
+      [req.device.user_id, req.device.id]
     );
 
     await client.query(

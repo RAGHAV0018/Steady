@@ -35,22 +35,24 @@ class ApiClient {
 
     const response = await fetch(`${this.baseUrl}${path}`, config);
 
+    const contentType = response.headers.get('content-type');
+    const data = contentType?.includes('application/json') ? await response.json() : await response.text();
+
     if (response.status === 401) {
-      // Session expired
-      app.showScreen('auth-screen');
-      throw new Error('Session expired');
+      const isAuthEndpoint = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register');
+      if (!isAuthEndpoint) {
+        app.showScreen('auth-screen');
+      }
+      throw new Error(data?.error || 'Session expired');
     }
 
     if (response.status === 403) {
-      throw new Error('Access denied');
+      throw new Error(data?.error || 'Access denied');
     }
 
     if (response.status === 429) {
-      throw new Error('Too many requests. Please wait.');
+      throw new Error(data?.error || 'Too many requests. Please wait.');
     }
-
-    const contentType = response.headers.get('content-type');
-    const data = contentType?.includes('application/json') ? await response.json() : await response.text();
 
     if (!response.ok) {
       throw new Error(data?.error || `Request failed: ${response.status}`);
@@ -101,8 +103,16 @@ function formatTime(date) {
   return new Date(date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+function parseCalendarDate(date) {
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const [year, month, day] = date.split('-').map(Number);
+    return new Date(year, month - 1, day);
+  }
+  return new Date(date);
+}
+
 function formatDate(date) {
-  return new Date(date).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  return parseCalendarDate(date).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatDateTime(date) {
@@ -182,6 +192,7 @@ const app = {
     try {
       const res = await api.get('/api/auth/me');
       state.user = res.user;
+      this.applyPreferences();
       this.showScreen('main-screen');
       this.renderUser();
       this.navigate('dashboard');
@@ -193,6 +204,7 @@ const app = {
   async login(email, password) {
     const res = await api.post('/api/auth/login', { email, password });
     state.user = res.user;
+    this.applyPreferences();
     this.showScreen('main-screen');
     this.renderUser();
     this.navigate('dashboard');
@@ -202,6 +214,7 @@ const app = {
   async register(email, password, name, timeZone) {
     const res = await api.post('/api/auth/register', { email, password, name, time_zone: timeZone });
     state.user = res.user;
+    this.applyPreferences();
     this.showScreen('main-screen');
     this.renderUser();
     this.navigate('dashboard');
@@ -211,7 +224,15 @@ const app = {
   async logout() {
     await api.post('/api/auth/logout');
     state.user = null;
+    api.csrfToken = null;
+    this.clearFocusUI();
+    this.applyPreferences();
     this.showScreen('auth-screen');
+  },
+
+  applyPreferences() {
+    document.body.classList.toggle('quiet-overview', Boolean(state.user?.quiet_overview));
+    document.body.classList.toggle('reduced-motion', Boolean(state.user?.reduced_motion));
   },
 
   renderUser() {
@@ -337,7 +358,7 @@ const app = {
     if (!select) return;
 
     select.innerHTML = '<option value="">Select a task...</option>' +
-      tasks.map(t => `<option value="${t.id}" data-estimate="${t.estimate_minutes || 0}">${escapeHtml(t.title)} (${t.project_name || 'No project'})</option>`).join('');
+      tasks.map(t => `<option value="${t.id}" data-title="${escapeHtml(t.title)}" data-estimate="${t.estimate_minutes || 0}">${escapeHtml(t.title)} (${escapeHtml(t.project_name || 'No project')})</option>`).join('');
   },
 
   async startFocus(taskId, targetMinutes, taskTitle) {
@@ -416,7 +437,25 @@ const app = {
       const element = document.getElementById(id);
       if (element) element.style.width = `${progress}%`;
     }
+    this.renderSegmentsList(session.segments || []);
     this.updateTimerDisplay();
+  },
+
+  renderSegmentsList(segments) {
+    const container = document.getElementById('segments-list');
+    if (!container) return;
+    if (!segments || segments.length === 0) {
+      container.innerHTML = '<li class="segment-item"><span>No segments yet</span></li>';
+      return;
+    }
+    container.innerHTML = segments.map((seg, idx) => {
+      const startText = formatTime(seg.started_at);
+      const endText = seg.ended_at ? formatTime(seg.ended_at) : 'Active';
+      const durMin = seg.ended_at
+        ? Math.max(0, Math.round((Date.parse(seg.ended_at) - Date.parse(seg.started_at)) / 60000))
+        : Math.max(0, Math.round((Date.now() - Date.parse(seg.started_at)) / 60000));
+      return `<li class="segment-item"><span>Segment ${idx + 1}: ${startText} – ${endText}</span><span>${formatDuration(durMin)}</span></li>`;
+    }).join('');
   },
 
   getElapsedMs() {
@@ -446,10 +485,11 @@ const app = {
   async pauseFocus() {
     if (!state.activeFocus || state.focusState !== 'active') return;
     try {
-      await api.post('/api/focus/pause', {
+      const res = await api.post('/api/focus/pause', {
         session_id: state.activeFocus.id,
         request_key: state.activeFocus.request_key,
       });
+      if (res.segments) state.activeFocus.segments = res.segments;
       state.focusElapsedMs = this.getElapsedMs();
       state.focusSegmentStartedAt = null;
       state.focusState = 'paused';
@@ -463,10 +503,11 @@ const app = {
   async resumeFocus() {
     if (!state.activeFocus || state.focusState !== 'paused') return;
     try {
-      await api.post('/api/focus/resume', {
+      const res = await api.post('/api/focus/resume', {
         session_id: state.activeFocus.id,
         request_key: state.activeFocus.request_key,
       });
+      if (res.segments) state.activeFocus.segments = res.segments;
       state.focusState = 'active';
       state.focusSegmentStartedAt = Date.now();
       this.startTimer();
@@ -492,8 +533,7 @@ const app = {
       this.clearFocusUI();
       this.closeModal('finish-modal');
       this.showSuccess('Focus session completed!');
-      await Promise.all([this.loadDashboard(), this.loadTasks(), this.loadPlans()]);
-      await this.loadHistory();
+      await Promise.all([this.loadDashboard(), this.loadTasks(), this.loadPlans(), this.loadFocus()]);
     } catch (err) {
       this.showError(err.message);
     }
@@ -511,6 +551,8 @@ const app = {
     document.getElementById('focus-setup')?.classList.remove('hidden');
     document.getElementById('focus-active')?.classList.add('hidden');
     document.getElementById('checkpoint-form')?.classList.add('hidden');
+    const segList = document.getElementById('segments-list');
+    if (segList) segList.innerHTML = '';
   },
 
   async addCheckpoint(note) {
@@ -536,7 +578,7 @@ const app = {
       const container = document.getElementById('checkpoints-list');
       if (!container) return;
       container.innerHTML = (result.checkpoints || []).map(checkpoint =>
-        `<li>${escapeHtml(checkpoint.note)} <span>${formatDateTime(checkpoint.created_at)}</span></li>`
+        `<li class="checkpoint-item"><div class="checkpoint-time">${formatDateTime(checkpoint.created_at)}</div><div class="checkpoint-note">${escapeHtml(checkpoint.note)}</div></li>`
       ).join('');
     } catch (err) {
       this.showError(`Could not load checkpoints: ${err.message}`);
@@ -693,7 +735,10 @@ const app = {
     this.openModal('task-modal');
 
     try {
-      await this.loadProjectsForSelect();
+      await Promise.all([
+        this.loadProjectsForSelect(),
+        this.loadParentTasksForSelect(taskId),
+      ]);
       if (taskId) {
         title.textContent = 'Edit Task';
         const res = await api.get(`/api/tasks/${taskId}`);
@@ -722,6 +767,18 @@ const app = {
       const current = select.value;
       select.innerHTML = '<option value="">No project</option>' +
         (res.projects || []).map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+      select.value = current;
+    }
+  },
+
+  async loadParentTasksForSelect(excludeTaskId = null) {
+    const res = await api.get('/api/tasks');
+    const select = document.getElementById('task-modal-parent');
+    if (select) {
+      const current = select.value;
+      const eligible = (res.tasks || []).filter(t => t.id !== excludeTaskId);
+      select.innerHTML = '<option value="">No parent</option>' +
+        eligible.map(t => `<option value="${t.id}">${escapeHtml(t.title)}</option>`).join('');
       select.value = current;
     }
   },
@@ -1102,7 +1159,7 @@ const app = {
         `).join('')}
       </div>
       <div class="chart-labels">
-        ${dailyData.map(d => `<span>${new Date(d.date).toLocaleDateString([], { weekday: 'short' })}</span>`).join('')}
+        ${dailyData.map(d => `<span>${parseCalendarDate(d.date).toLocaleDateString([], { weekday: 'short' })}</span>`).join('')}
       </div>
     `;
   },
@@ -1251,6 +1308,7 @@ const app = {
     try {
       await api.patch('/api/auth/preferences', data);
       state.user = { ...state.user, ...data };
+      this.applyPreferences();
       this.renderUser();
       this.showSuccess('Preferences saved');
     } catch (err) {
@@ -1264,7 +1322,9 @@ const app = {
     try {
       await api.delete('/api/auth/account');
       state.user = null;
+      api.csrfToken = null;
       this.clearFocusUI();
+      this.applyPreferences();
       this.showScreen('auth-screen');
       document.getElementById('login-form').reset();
       this.showSuccess('Account deleted');
@@ -1415,7 +1475,8 @@ const app = {
       e.preventDefault();
       const form = e.target;
       const taskId = form.elements.task.value;
-      const taskTitle = form.elements.task.selectedOptions[0]?.textContent || 'Focus Session';
+      const selected = form.elements.task.selectedOptions[0];
+      const taskTitle = selected?.dataset.title || selected?.textContent || 'Focus Session';
       const targetMinutes = parseInt(form.elements.target_minutes.value, 10);
       if (taskId) this.startFocus(taskId, targetMinutes, taskTitle);
     });
@@ -1430,8 +1491,8 @@ const app = {
       document.getElementById(id)?.addEventListener('click', () => this.openModal('finish-modal'))
     );
     ['checkpoint-btn', 'focus-checkpoint-btn'].forEach(id =>
-      document.getElementById(id)?.addEventListener('click', () => {
-        this.navigate('focus');
+      document.getElementById(id)?.addEventListener('click', async () => {
+        await this.navigate('focus');
         document.getElementById('checkpoint-form')?.classList.remove('hidden');
         document.getElementById('checkpoint-note')?.focus();
       })
@@ -1501,7 +1562,7 @@ const app = {
     // Modal backdrop clicks
     document.querySelectorAll('.modal').forEach(modal => {
       modal.addEventListener('click', (e) => {
-        if (e.target === modal) modal.classList.add('hidden');
+        if (e.target === modal) this.closeModal(modal.id);
       });
     });
     document.getElementById('modal-overlay')?.addEventListener('click', () => {

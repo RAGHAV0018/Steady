@@ -3,6 +3,7 @@ require('express-async-errors');
 const cookieParser = require('cookie-parser');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const { connectMongo, closeConnections } = require('./db');
 require('dotenv').config();
 
 const authRoutes = require('./routes/auth');
@@ -68,6 +69,11 @@ app.use('/api/checkins', checkinRoutes);
 app.use('/api/devices', deviceRoutes);
 app.use('/api/reports', reportRoutes);
 
+// API 404 fallback
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
 // Serve static frontend
 app.use(express.static('web'));
 
@@ -82,6 +88,9 @@ app.use((err, req, res, next) => {
   if (err.name === 'ZodError') {
     return res.status(400).json({ error: 'Validation error', details: err.flatten() });
   }
+  if (err.code === '22P02') {
+    return res.status(400).json({ error: 'Invalid identifier or parameter format' });
+  }
   if (err.code === '23505') {
     return res.status(409).json({ error: 'Duplicate entry' });
   }
@@ -94,10 +103,11 @@ app.use((err, req, res, next) => {
 // Graceful shutdown
 process.on('SIGTERM', async () => {
   console.log('SIGTERM received, shutting down gracefully');
-  const { pool } = require('./db');
-  await pool.end();
+  await closeConnections();
   process.exit(0);
 });
+
+connectMongo().catch(() => {});
 
 app.listen(PORT, () => {
   console.log(`Steady API server running on http://localhost:${PORT}`);

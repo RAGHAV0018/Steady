@@ -53,12 +53,13 @@ const createCheckpointSchema = z.object({
 });
 
 const checkinSchema = z.object({
-  focus_rating: z.number().int().min(1).max(5).optional(),
-  stress_rating: z.number().int().min(1).max(5).optional(),
-  energy_rating: z.number().int().min(1).max(5).optional(),
-}).refine(data => data.focus_rating || data.stress_rating || data.energy_rating, {
-  message: 'At least one rating is required',
-});
+  focus_rating: z.number().int().min(1).max(5).nullable().optional(),
+  stress_rating: z.number().int().min(1).max(5).nullable().optional(),
+  energy_rating: z.number().int().min(1).max(5).nullable().optional(),
+}).refine(
+  data => data.focus_rating != null || data.stress_rating != null || data.energy_rating != null,
+  { message: 'At least one rating is required' }
+);
 
 const createPlanSchema = z.object({
   plan_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -70,7 +71,7 @@ const addTaskToPlanSchema = z.object({
 });
 
 const freezePlanSchema = z.object({
-  plan_id: uuidSchema,
+  plan_id: uuidSchema.optional(),
 });
 
 const registerSchema = z.object({
@@ -100,16 +101,21 @@ const consentSchema = z.object({
 });
 
 const activityEventSchema = z.object({
-  event_id: z.string().min(1),
-  user_id: uuidSchema,
-  device_id: uuidSchema,
-  type: z.enum(['interval', 'transition']),
-  start: z.string().datetime(),
-  end: z.string().datetime().optional(),
+  event_id: z.string().min(1).max(128),
+  user_id: uuidSchema.optional(),
+  device_id: uuidSchema.optional(),
+  type: z.enum(['interval', 'transition', 'focus_change', 'idle_change']),
+  start: z.string().datetime({ offset: true }),
+  end: z.string().datetime({ offset: true }).nullable().optional(),
   state: z.enum(['active', 'idle']).optional(),
-  domain: z.string().max(255).optional(),
+  url: z.string().max(2048).nullable().optional(),
+  title: z.string().max(500).nullable().optional(),
+  domain: z.string().max(255).nullable().optional(),
   category: z.string().max(255).optional(),
   previous_domain: z.string().max(255).optional(),
+  focused: z.boolean().optional(),
+  idle: z.boolean().optional(),
+  idle_duration_ms: z.number().int().nonnegative().optional(),
   epoch: z.number().int().nonnegative(),
 });
 
