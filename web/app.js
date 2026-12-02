@@ -81,9 +81,10 @@ const state = {
   currentView: 'dashboard',
   activeFocus: null,
   timerInterval: null,
-  timerStart: null,
-  timerPausedAt: null,
+  focusElapsedMs: 0,
+  focusSegmentStartedAt: null,
   focusState: 'idle', // idle, active, paused
+  insightsMode: 'daily',
 };
 
 // ============================================
@@ -126,6 +127,10 @@ function generateId() {
   return crypto.randomUUID();
 }
 
+function getLocalDate(timeZone = 'UTC') {
+  return new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
+}
+
 // ============================================
 // Main App Controller
 // ============================================
@@ -151,7 +156,7 @@ const app = {
     state.currentView = viewId;
 
     // Load view data
-    this.loadView(viewId);
+    return this.loadView(viewId);
   },
 
   async loadView(viewId) {
@@ -218,22 +223,23 @@ const app = {
 
   // Dashboard
   async loadDashboard() {
-    const today = new Intl.DateTimeFormat('en-CA', {
-      timeZone: state.user?.time_zone || 'UTC',
-    }).format(new Date());
+    const today = getLocalDate(state.user?.time_zone || 'UTC');
     try {
-      const [report, tasks, plan] = await Promise.all([
-        api.get(`/api/reports/daily/${today}`).catch(() => ({})),
-        api.get('/api/tasks?status=in_progress&limit=5').catch(() => ({ tasks: [] })),
-        api.get(`/api/plans/today`).catch(() => ({ plan: null })),
+      const [report, tasks, plan, focus] = await Promise.all([
+        api.get(`/api/reports/daily/${today}`),
+        api.get('/api/tasks?status=in_progress'),
+        api.get('/api/plans/today'),
+        api.get('/api/focus/current'),
       ]);
 
+      if (focus.session) this.startFocusUI(focus.session);
+      else if (focus.session === null) this.clearFocusUI();
       this.renderDashboardStats(report);
       this.renderActiveTasks(tasks.tasks || []);
       this.renderTodayPlan(plan.plan);
-      this.renderFocusCard(report);
+      this.renderFocusCard();
     } catch (err) {
-      console.error('Dashboard load error:', err);
+      this.showError(`Could not load dashboard: ${err.message}`);
     }
   },
 
@@ -250,7 +256,7 @@ const app = {
   },
 
   renderActiveTasks(tasks) {
-    const container = document.getElementById('active-tasks');
+    const container = document.getElementById('recent-tasks-list');
     if (!container) return;
 
     if (tasks.length === 0) {
@@ -277,8 +283,10 @@ const app = {
     }
 
     container.innerHTML = plan.tasks.map(t => `
-      <div class="plan-item ${plan.frozen_at ? 'frozen' : ''}" data-task-id="${t.task_id}">
-        <div class="plan-checkbox" role="checkbox" aria-checked="${t.status === 'completed'}"></div>
+      <div class="plan-item ${plan.frozen_at ? 'frozen' : ''}" data-task-id="${t.task_id}" data-version="${t.version}">
+        <button type="button" class="plan-checkbox ${t.status === 'completed' ? 'completed' : ''}" data-action="toggle"
+          aria-label="Mark ${escapeHtml(t.task_title)} ${t.status === 'completed' ? 'incomplete' : 'complete'}"
+          aria-pressed="${t.status === 'completed'}"></button>
         <div class="plan-info">
           <div class="plan-title">${escapeHtml(t.task_title)}</div>
           <div class="plan-meta">${t.copied_estimate_minutes}min · ${t.project_name || 'No project'}</div>
@@ -288,38 +296,39 @@ const app = {
         </div>
       </div>
     `).join('');
+    this.bindTaskActions(container);
   },
 
-  renderFocusCard(report) {
+  renderFocusCard() {
     const card = document.getElementById('focus-card');
     if (!card) return;
 
-    const activeFocus = state.activeFocus;
-    if (activeFocus) {
-      this.updateFocusActiveUI(activeFocus);
-      return;
-    }
-
-    // Check if there's an active session from server
-    // For now, show empty state
-    card.querySelector('.focus-empty').classList.remove('hidden');
-    card.querySelector('.focus-active')?.classList.add('hidden');
+    card.querySelector('.focus-empty')?.classList.toggle('hidden', Boolean(state.activeFocus));
+    document.getElementById('dashboard-focus-active')?.classList.toggle('hidden', !state.activeFocus);
+    if (state.activeFocus) this.updateFocusActiveUI(state.activeFocus);
   },
 
   // Focus Space
   async loadFocus() {
     try {
-      // Load tasks for selection
-      const tasksRes = await api.get('/api/tasks?status=incomplete&status=in_progress&status=paused');
-      this.renderFocusTaskSelect(tasksRes.tasks || []);
+      const tasksRes = await api.get('/api/tasks');
+      const availableTasks = (tasksRes.tasks || []).filter(task =>
+        ['incomplete', 'in_progress', 'paused'].includes(task.status)
+      );
+      this.renderFocusTaskSelect(availableTasks);
 
       // Check for active session
-      const sessionsRes = await api.get('/api/focus/active');
+      const sessionsRes = await api.get('/api/focus/current');
       if (sessionsRes.session) {
         this.startFocusUI(sessionsRes.session);
+        await this.loadCheckpoints(sessionsRes.session.task_id);
+      } else {
+        this.clearFocusUI();
       }
+      await this.loadHistory();
     } catch (err) {
       console.error('Focus load error:', err);
+      this.showError(`Could not load focus session: ${err.message}`);
     }
   },
 
@@ -331,91 +340,119 @@ const app = {
       tasks.map(t => `<option value="${t.id}" data-estimate="${t.estimate_minutes || 0}">${escapeHtml(t.title)} (${t.project_name || 'No project'})</option>`).join('');
   },
 
-  async startFocus(taskId, intent, targetMinutes) {
+  async startFocus(taskId, targetMinutes, taskTitle) {
     try {
-      const res = await api.post('/api/focus/start', { task_id: taskId, intent, target_minutes: targetMinutes });
-      this.startFocusUI(res.session);
+      const res = await api.post('/api/focus/start', {
+        task_id: taskId,
+        target_duration_minutes: targetMinutes,
+        request_key: generateId(),
+      });
+      this.startFocusUI({ ...res.session, task_title: taskTitle });
+      await this.loadCheckpoints(taskId);
     } catch (err) {
       this.showError(err.message);
     }
   },
 
   startFocusUI(session) {
+    clearInterval(state.timerInterval);
     state.activeFocus = session;
-    state.focusState = 'active';
-    state.timerStart = new Date(session.started_at);
-    state.timerPausedAt = null;
+    state.focusState = session.state || 'active';
+    const segments = session.segments || [];
+    const now = Date.now();
+    state.focusElapsedMs = segments.reduce((elapsed, segment) => {
+      const start = Date.parse(segment.started_at);
+      const end = segment.ended_at ? Date.parse(segment.ended_at) : now;
+      return elapsed + Math.max(0, end - start);
+    }, 0);
+    const openSegment = [...segments].reverse().find(segment => !segment.ended_at);
+    state.focusSegmentStartedAt = state.focusState === 'active'
+      ? (openSegment ? Date.parse(openSegment.started_at) : now)
+      : null;
 
     const card = document.getElementById('focus-card');
     const setup = document.getElementById('focus-setup');
-    const active = document.getElementById('focus-active');
+    const dashboardActive = document.getElementById('dashboard-focus-active');
+    const focusActive = document.getElementById('focus-active');
 
     if (card) {
-      card.querySelector('.focus-empty').classList.add('hidden');
-      active?.classList.remove('hidden');
+      card.querySelector('.focus-empty')?.classList.add('hidden');
+      dashboardActive?.classList.remove('hidden');
     }
     setup?.classList.add('hidden');
-    active?.classList.remove('hidden');
+    focusActive?.classList.remove('hidden');
 
     this.updateFocusActiveUI(session);
-    this.startTimer();
+    if (state.focusState === 'active') this.startTimer();
   },
 
   updateFocusActiveUI(session) {
-    const titleEl = document.getElementById('focus-task-title');
-    const stateEl = document.getElementById('focus-state');
-    const timerEl = document.getElementById('focus-timer');
-    const progressEl = document.getElementById('focus-progress-fill');
-    const progressTextEl = document.getElementById('focus-progress-text');
-    const pauseBtn = document.getElementById('focus-pause');
-    const resumeBtn = document.getElementById('focus-resume');
-    const finishBtn = document.getElementById('focus-finish');
-
-    if (titleEl) titleEl.textContent = session.task_title || 'Focus Session';
-    if (stateEl) {
-      stateEl.textContent = state.focusState === 'paused' ? 'Paused' : 'Active';
-      stateEl.className = `focus-state ${state.focusState}`;
+    const targetMinutes = session.target_duration_minutes || 25;
+    const progress = Math.min(100, (this.getElapsedMs() / (targetMinutes * 60 * 1000)) * 100);
+    const controls = [
+      ['dashboard-focus-task-title', session.task_title || 'Focus Session'],
+      ['focus-active-title', session.task_title || 'Focus Session'],
+      ['dashboard-focus-state', state.focusState === 'paused' ? 'Paused' : 'Active'],
+      ['focus-active-state', state.focusState === 'paused' ? 'Paused' : 'Active'],
+      ['dashboard-focus-progress-text', `${Math.round(progress)}% of target`],
+      ['focus-progress-text', `${Math.round(progress)}% of target`],
+    ];
+    for (const [id, text] of controls) {
+      const element = document.getElementById(id);
+      if (element) element.textContent = text;
     }
-    if (pauseBtn) pauseBtn.classList.toggle('hidden', state.focusState !== 'active');
-    if (resumeBtn) resumeBtn.classList.toggle('hidden', state.focusState !== 'paused');
 
-    if (session.target_minutes && timerEl) {
-      const targetMs = session.target_minutes * 60 * 1000;
-      const elapsed = this.getElapsedMs();
-      const progress = Math.min(100, (elapsed / targetMs) * 100);
-      if (progressEl) progressEl.style.width = `${progress}%`;
-      if (progressTextEl) progressTextEl.textContent = `${Math.round(progress)}% of target`;
+    for (const id of ['dashboard-focus-state', 'focus-active-state']) {
+      const element = document.getElementById(id);
+      if (element) element.className = `focus-state ${state.focusState}`;
     }
+    for (const id of ['pause-focus-btn', 'focus-pause-btn']) {
+      document.getElementById(id)?.classList.toggle('hidden', state.focusState !== 'active');
+    }
+    for (const id of ['dashboard-focus-resume', 'focus-resume-btn']) {
+      document.getElementById(id)?.classList.toggle('hidden', state.focusState !== 'paused');
+    }
+    for (const id of ['dashboard-focus-progress-fill', 'focus-progress-fill']) {
+      const element = document.getElementById(id);
+      if (element) element.style.width = `${progress}%`;
+    }
+    this.updateTimerDisplay();
   },
 
   getElapsedMs() {
-    if (!state.timerStart) return 0;
-    if (state.focusState === 'paused' && state.timerPausedAt) {
-      return state.timerPausedAt - state.timerStart;
-    }
-    return Date.now() - state.timerStart;
+    const currentSegment = state.focusState === 'active' && state.focusSegmentStartedAt
+      ? Date.now() - state.focusSegmentStartedAt
+      : 0;
+    return state.focusElapsedMs + currentSegment;
   },
 
   startTimer() {
     this.updateTimerDisplay();
+    clearInterval(state.timerInterval);
     state.timerInterval = setInterval(() => this.updateTimerDisplay(), 1000);
   },
 
   updateTimerDisplay() {
-    const timerEl = document.getElementById('focus-timer');
-    if (!timerEl) return;
-
     const elapsed = this.getElapsedMs();
     const minutes = Math.floor(elapsed / 60000);
     const seconds = Math.floor((elapsed % 60000) / 1000);
-    timerEl.textContent = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+    const text = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+    for (const id of ['dashboard-focus-timer', 'focus-timer']) {
+      const element = document.getElementById(id);
+      if (element) element.textContent = text;
+    }
   },
 
   async pauseFocus() {
+    if (!state.activeFocus || state.focusState !== 'active') return;
     try {
-      await api.post('/api/focus/pause');
+      await api.post('/api/focus/pause', {
+        session_id: state.activeFocus.id,
+        request_key: state.activeFocus.request_key,
+      });
+      state.focusElapsedMs = this.getElapsedMs();
+      state.focusSegmentStartedAt = null;
       state.focusState = 'paused';
-      state.timerPausedAt = Date.now();
       clearInterval(state.timerInterval);
       this.updateFocusActiveUI(state.activeFocus);
     } catch (err) {
@@ -424,11 +461,14 @@ const app = {
   },
 
   async resumeFocus() {
+    if (!state.activeFocus || state.focusState !== 'paused') return;
     try {
-      await api.post('/api/focus/resume');
+      await api.post('/api/focus/resume', {
+        session_id: state.activeFocus.id,
+        request_key: state.activeFocus.request_key,
+      });
       state.focusState = 'active';
-      state.timerStart = new Date(Date.now() - (state.timerPausedAt - state.timerStart));
-      state.timerPausedAt = null;
+      state.focusSegmentStartedAt = Date.now();
       this.startTimer();
       this.updateFocusActiveUI(state.activeFocus);
     } catch (err) {
@@ -436,45 +476,87 @@ const app = {
     }
   },
 
-  async finishFocus(outcome, note) {
+  async finishFocus() {
+    if (!state.activeFocus) return;
     try {
-      await api.post('/api/focus/finish', { outcome, note });
+      await api.post('/api/focus/finish', {
+        session_id: state.activeFocus.id,
+        request_key: state.activeFocus.request_key,
+      });
       clearInterval(state.timerInterval);
       state.timerInterval = null;
       state.activeFocus = null;
       state.focusState = 'idle';
-
-      const card = document.getElementById('focus-card');
-      const setup = document.getElementById('focus-setup');
-      const active = document.getElementById('focus-active');
-
-      if (card) {
-        card.querySelector('.focus-empty').classList.remove('hidden');
-        active?.classList.add('hidden');
-      }
-      setup?.classList.remove('hidden');
-      active?.classList.add('hidden');
-
+      state.focusElapsedMs = 0;
+      state.focusSegmentStartedAt = null;
+      this.clearFocusUI();
+      this.closeModal('finish-modal');
       this.showSuccess('Focus session completed!');
-      this.loadDashboard();
+      await Promise.all([this.loadDashboard(), this.loadTasks(), this.loadPlans()]);
+      await this.loadHistory();
     } catch (err) {
       this.showError(err.message);
     }
   },
 
+  clearFocusUI() {
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+    state.activeFocus = null;
+    state.focusState = 'idle';
+    state.focusElapsedMs = 0;
+    state.focusSegmentStartedAt = null;
+    document.getElementById('focus-card')?.querySelector('.focus-empty')?.classList.remove('hidden');
+    document.getElementById('dashboard-focus-active')?.classList.add('hidden');
+    document.getElementById('focus-setup')?.classList.remove('hidden');
+    document.getElementById('focus-active')?.classList.add('hidden');
+    document.getElementById('checkpoint-form')?.classList.add('hidden');
+  },
+
   async addCheckpoint(note) {
+    if (!state.activeFocus) {
+      this.showError('Start a focus session before adding a checkpoint.');
+      return;
+    }
     try {
-      await api.post('/api/focus/checkpoint', { note });
+      await api.post('/api/focus/checkpoint', { task_id: state.activeFocus.task_id, note });
+      document.getElementById('checkpoint-form')?.classList.add('hidden');
+      document.getElementById('checkpoint-form')?.reset();
+      await this.loadCheckpoints(state.activeFocus.task_id);
       this.showSuccess('Checkpoint saved');
     } catch (err) {
       this.showError(err.message);
     }
   },
 
-  // Tasks View
-  async loadTasks(filters = {}) {
+  async loadCheckpoints(taskId) {
+    if (!taskId) return;
     try {
-      const params = new URLSearchParams(filters);
+      const result = await api.get(`/api/focus/checkpoints/${taskId}`);
+      const container = document.getElementById('checkpoints-list');
+      if (!container) return;
+      container.innerHTML = (result.checkpoints || []).map(checkpoint =>
+        `<li>${escapeHtml(checkpoint.note)} <span>${formatDateTime(checkpoint.created_at)}</span></li>`
+      ).join('');
+    } catch (err) {
+      this.showError(`Could not load checkpoints: ${err.message}`);
+    }
+  },
+
+  // Tasks View
+  async loadTasks(filters = null) {
+    try {
+      await this.loadProjectsForFilter();
+      if (filters === null) {
+        filters = {
+          status: document.getElementById('task-filter-status')?.value || '',
+          project_id: document.getElementById('task-filter-project')?.value || '',
+          q: document.getElementById('task-search')?.value.trim() || '',
+        };
+      }
+      const params = new URLSearchParams(
+        Object.fromEntries(Object.entries(filters).filter(([, value]) => value))
+      );
       const res = await api.get(`/api/tasks?${params}`);
       this.renderTasksList(res.tasks || []);
     } catch (err) {
@@ -502,7 +584,9 @@ const app = {
 
     return `
       <div class="task-item" data-task-id="${task.id}" data-version="${task.version}">
-        <div class="task-checkbox ${task.status === 'completed' ? 'completed' : ''}" role="checkbox" aria-checked="${task.status === 'completed'}" data-action="toggle"></div>
+        <button type="button" class="task-checkbox ${task.status === 'completed' ? 'completed' : ''}"
+          aria-label="Mark ${escapeHtml(task.title)} ${task.status === 'completed' ? 'incomplete' : 'complete'}"
+          aria-pressed="${task.status === 'completed'}" data-action="toggle"></button>
         <div class="task-content">
           <div class="task-title">${escapeHtml(task.title)}</div>
           <div class="task-meta">
@@ -523,16 +607,17 @@ const app = {
   bindTaskActions(container) {
     container.querySelectorAll('[data-action="toggle"]').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const taskItem = e.target.closest('.task-item');
+        const taskItem = e.currentTarget.closest('.task-item, .plan-item');
         const taskId = taskItem.dataset.taskId;
-        const completed = taskItem.querySelector('.task-checkbox').classList.contains('completed');
-        this.toggleTask(taskId, !completed);
+        const checkbox = taskItem.querySelector('[data-action="toggle"]');
+        const completed = checkbox.getAttribute('aria-pressed') === 'true';
+        this.toggleTask(taskId, !completed, Number(taskItem.dataset.version));
       });
     });
 
     container.querySelectorAll('[data-action="edit"]').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const taskItem = e.target.closest('.task-item');
+        const taskItem = e.currentTarget.closest('.task-item');
         const taskId = taskItem.dataset.taskId;
         this.openTaskModal(taskId);
       });
@@ -540,7 +625,7 @@ const app = {
 
     container.querySelectorAll('[data-action="delete"]').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const taskItem = e.target.closest('.task-item');
+        const taskItem = e.currentTarget.closest('.task-item');
         const taskId = taskItem.dataset.taskId;
         this.deleteTask(taskId);
       });
@@ -548,23 +633,40 @@ const app = {
 
     container.querySelectorAll('[data-action="focus"]').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const taskId = e.target.dataset.taskId;
-        this.navigate('focus');
-        setTimeout(() => {
-          document.getElementById('focus-task-select').value = taskId;
-        }, 100);
+        this.focusOnTask(e.currentTarget.dataset.taskId);
       });
     });
   },
 
-  async toggleTask(taskId, completed) {
+  async toggleTask(taskId, completed, version) {
     try {
       const newStatus = completed ? 'completed' : 'incomplete';
-      await api.patch(`/api/tasks/${taskId}`, { status: newStatus });
-      this.loadTasks();
-      this.loadDashboard();
+      await api.patch(`/api/tasks/${taskId}`, { status: newStatus, version });
+      await Promise.all([this.loadTasks(), this.loadDashboard(), this.loadPlans()]);
     } catch (err) {
       this.showError(err.message);
+    }
+  },
+
+  async focusOnTask(taskId) {
+    await this.navigate('focus');
+    const select = document.getElementById('focus-task-select');
+    if (select && !state.activeFocus) select.value = taskId;
+  },
+
+  async loadProjectsForFilter() {
+    const select = document.getElementById('task-filter-project');
+    if (!select) return;
+    try {
+      const current = select.value;
+      const result = await api.get('/api/projects');
+      select.innerHTML = '<option value="">All projects</option>' +
+        (result.projects || []).map(project =>
+          `<option value="${project.id}">${escapeHtml(project.name)}</option>`
+        ).join('');
+      select.value = current;
+    } catch (err) {
+      this.showError(`Could not load projects: ${err.message}`);
     }
   },
 
@@ -572,27 +674,29 @@ const app = {
     if (!confirm('Delete this task? This cannot be undone.')) return;
     try {
       await api.delete(`/api/tasks/${taskId}`);
-      this.loadTasks();
-      this.loadDashboard();
+      await Promise.all([this.loadTasks(), this.loadDashboard(), this.loadPlans()]);
       this.showSuccess('Task deleted');
     } catch (err) {
       this.showError(err.message);
     }
   },
 
-  openTaskModal(taskId = null) {
-    const modal = document.getElementById('task-modal');
+  async openTaskModal(taskId = null) {
     const form = document.getElementById('task-form');
     const title = document.getElementById('task-modal-heading');
 
     form.reset();
     form.dataset.taskId = taskId || '';
     form.dataset.version = '';
+    const controls = [...form.querySelectorAll('input, select, button')];
+    controls.forEach(control => { control.disabled = true; });
+    this.openModal('task-modal');
 
-    if (taskId) {
-      title.textContent = 'Edit Task';
-      // Load task data
-      api.get(`/api/tasks/${taskId}`).then(res => {
+    try {
+      await this.loadProjectsForSelect();
+      if (taskId) {
+        title.textContent = 'Edit Task';
+        const res = await api.get(`/api/tasks/${taskId}`);
         const task = res.task;
         form.elements.title.value = task.title;
         form.elements.estimate_minutes.value = task.estimate_minutes || 30;
@@ -600,27 +704,25 @@ const app = {
         form.elements.parent_task_id.value = task.parent_task_id || '';
         form.elements.status.value = task.status;
         form.dataset.version = task.version;
-      }).catch(err => this.showError(err.message));
-    } else {
-      title.textContent = 'New Task';
+      } else {
+        title.textContent = 'New Task';
+      }
+    } catch (err) {
+      this.closeModal('task-modal');
+      this.showError(`Could not open task: ${err.message}`);
+      return;
     }
-
-    this.loadProjectsForSelect();
-    modal.classList.remove('hidden');
+    controls.forEach(control => { control.disabled = false; });
   },
 
   async loadProjectsForSelect() {
-    try {
-      const res = await api.get('/api/projects');
-      const select = document.getElementById('task-modal-project');
-      if (select) {
-        const current = select.value;
-        select.innerHTML = '<option value="">No project</option>' +
-          (res.projects || []).map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
-        select.value = current;
-      }
-    } catch (err) {
-      console.error('Projects load error:', err);
+    const res = await api.get('/api/projects');
+    const select = document.getElementById('task-modal-project');
+    if (select) {
+      const current = select.value;
+      select.innerHTML = '<option value="">No project</option>' +
+        (res.projects || []).map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+      select.value = current;
     }
   },
 
@@ -647,8 +749,7 @@ const app = {
         this.showSuccess('Task created');
       }
       this.closeModal('task-modal');
-      this.loadTasks();
-      this.loadDashboard();
+      await Promise.all([this.loadTasks(), this.loadDashboard()]);
     } catch (err) {
       if (err.message.includes('version')) {
         this.showError('Task was modified by another session. Please refresh and try again.');
@@ -664,7 +765,7 @@ const app = {
       const res = await api.get('/api/plans');
       this.renderPlansList(res.plans || []);
     } catch (err) {
-      console.error('Plans load error:', err);
+      this.showError(`Could not load plans: ${err.message}`);
     }
   },
 
@@ -685,34 +786,18 @@ const app = {
             <div class="plan-header-meta">
               <span class="plan-badge ${plan.frozen_at ? 'frozen' : 'draft'}">${plan.frozen_at ? 'Frozen' : 'Draft'}</span>
               <span>Revision ${plan.revision}</span>
+              <span>${Number(plan.task_count)} task${Number(plan.task_count) === 1 ? '' : 's'}</span>
               ${plan.frozen_at ? `<span>Frozen ${formatTime(plan.frozen_at)}</span>` : ''}
             </div>
           </div>
           <div class="plan-actions">
             ${!plan.frozen_at ? `
               <button class="btn btn-primary btn-sm" data-action="freeze" data-plan-id="${plan.id}">Freeze Plan</button>
-              <button class="btn btn-secondary btn-sm" data-action="edit" data-plan-id="${plan.id}">Edit</button>
+              <button class="btn btn-secondary btn-sm" data-action="manage" data-plan-id="${plan.id}">Manage tasks</button>
             ` : `
-              <button class="btn btn-secondary btn-sm" data-action="view" data-plan-id="${plan.id}">View</button>
+              <button class="btn btn-secondary btn-sm" data-action="manage" data-plan-id="${plan.id}">View plan</button>
             `}
           </div>
-        </div>
-        <div class="plan-tasks">
-          ${(plan.tasks || []).map(t => `
-            <div class="plan-task-item" data-task-id="${t.task_id}">
-              <span class="plan-task-drag" title="Drag to reorder">⋮⋮</span>
-              <div class="plan-task-content">
-                <div class="plan-task-title">${escapeHtml(t.task_title)}</div>
-                <div class="plan-task-meta">
-                  ${t.copied_estimate_minutes}min · ${t.project_name || 'No project'}
-                  <span class="task-status ${t.status}">${t.status.replace('_', ' ')}</span>
-                </div>
-              </div>
-              <div class="plan-task-actions">
-                <button class="task-action-btn" data-action="remove" title="Remove from plan"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
-              </div>
-            </div>
-          `).join('')}
         </div>
       </div>
     `).join('');
@@ -723,69 +808,107 @@ const app = {
   bindPlanActions(container) {
     container.querySelectorAll('[data-action="freeze"]').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const planId = e.target.dataset.planId;
+        const planId = e.currentTarget.dataset.planId;
         this.freezePlan(planId);
       });
     });
 
-    container.querySelectorAll('[data-action="edit"]').forEach(btn => {
+    container.querySelectorAll('[data-action="manage"]').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const planId = e.target.dataset.planId;
-        this.openPlanModal(planId);
-      });
-    });
-
-    container.querySelectorAll('[data-action="view"]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const planId = e.target.dataset.planId;
-        this.openPlanModal(planId, true);
-      });
-    });
-
-    container.querySelectorAll('[data-action="remove"]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const taskItem = e.target.closest('.plan-task-item');
-        const planId = taskItem.closest('.plan-card-detail').dataset.planId;
-        const taskId = taskItem.dataset.taskId;
-        this.removeFromPlan(planId, taskId);
+        this.openPlanDetails(e.currentTarget.dataset.planId);
       });
     });
   },
 
   async freezePlan(planId) {
     try {
-      await api.post(`/api/plans/${planId}/freeze`);
+      await api.post(`/api/plans/${planId}/freeze`, { plan_id: planId });
       this.showSuccess('Plan frozen for the day');
-      this.loadPlans();
-      this.loadDashboard();
+      await Promise.all([this.loadPlans(), this.loadDashboard()]);
     } catch (err) {
       this.showError(err.message);
     }
   },
 
-  openPlanModal(planId = null, readOnly = false) {
-    const modal = document.getElementById('plan-modal');
+  openPlanModal() {
     const form = document.getElementById('plan-form');
     const title = document.getElementById('plan-modal-title');
 
     form.reset();
-    form.dataset.planId = planId || '';
-    form.dataset.readOnly = readOnly;
+    title.textContent = 'New Plan';
+    form.elements.plan_date.value = getLocalDate(state.user?.time_zone || 'UTC');
+    this.openModal('plan-modal');
+  },
 
-    if (planId) {
-      title.textContent = readOnly ? 'View Plan' : 'Edit Plan';
-      api.get(`/api/plans/${planId}`).then(res => {
-        const plan = res.plan;
-        form.elements.plan_date.value = plan.plan_date;
-      }).catch(err => this.showError(err.message));
-    } else {
-      title.textContent = 'New Plan';
-      form.elements.plan_date.value = new Intl.DateTimeFormat('en-CA', {
-        timeZone: state.user?.time_zone || 'UTC',
-      }).format(new Date());
+  async openPlanDetails(planId) {
+    const modal = document.getElementById('plan-detail-modal');
+    const content = document.getElementById('plan-detail-content');
+    const addTaskField = document.getElementById('plan-add-task-field');
+    content.innerHTML = '<p class="placeholder">Loading plan...</p>';
+    addTaskField.classList.add('hidden');
+    modal.dataset.planId = planId;
+    this.openModal('plan-detail-modal');
+    try {
+      const result = await api.get(`/api/plans/${planId}`);
+      const plan = result.plan;
+      const tasks = result.tasks || [];
+      const frozen = Boolean(plan.frozen_at);
+      modal.dataset.planId = planId;
+      document.getElementById('plan-detail-title').textContent =
+        `${formatDate(plan.plan_date)} · ${frozen ? 'Frozen' : 'Draft'}`;
+      addTaskField.classList.toggle('hidden', frozen);
+      content.innerHTML = tasks.length
+        ? `<div class="plan-tasks">${tasks.map(task => `
+            <div class="plan-task-item" data-task-id="${task.task_id}">
+              <div class="plan-task-content">
+                <div class="plan-task-title">${escapeHtml(task.title)}</div>
+                <div class="plan-task-meta">${task.copied_estimate_minutes}min · ${escapeHtml(task.status)}</div>
+              </div>
+              ${!frozen ? `<button type="button" class="task-action-btn delete" data-action="remove-plan-task" aria-label="Remove ${escapeHtml(task.title)} from plan">&times;</button>` : ''}
+            </div>`).join('')}</div>`
+        : '<p class="placeholder">No tasks in this plan yet.</p>';
+
+      const select = document.getElementById('plan-task-select');
+      if (!frozen) {
+        const taskResult = await api.get('/api/tasks');
+        const existingIds = new Set(tasks.map(task => task.task_id));
+        const availableTasks = (taskResult.tasks || []).filter(task =>
+          task.status !== 'completed' && !existingIds.has(task.id)
+        );
+        select.innerHTML = '<option value="">Select a task...</option>' +
+          availableTasks.map(task => `<option value="${task.id}">${escapeHtml(task.title)}</option>`).join('');
+      }
+
+      content.querySelectorAll('[data-action="remove-plan-task"]').forEach(button => {
+        button.addEventListener('click', () =>
+          this.removeFromPlan(planId, button.closest('.plan-task-item').dataset.taskId)
+        );
+      });
+    } catch (err) {
+      content.innerHTML = `<p class="error">${escapeHtml(`Could not load plan: ${err.message}`)}</p>`;
+      this.showError(`Could not open plan: ${err.message}`);
     }
+  },
 
-    modal.classList.remove('hidden');
+  async addTaskToPlan() {
+    const modal = document.getElementById('plan-detail-modal');
+    const select = document.getElementById('plan-task-select');
+    const planId = modal.dataset.planId;
+    if (!select.value) {
+      this.showError('Select a task to add.');
+      return;
+    }
+    try {
+      await api.post(`/api/plans/${planId}/tasks`, {
+        task_id: select.value,
+        position: document.querySelectorAll('#plan-detail-content .plan-task-item').length,
+      });
+      this.showSuccess('Task added to plan');
+      await Promise.all([this.loadPlans(), this.loadDashboard()]);
+      await this.openPlanDetails(planId);
+    } catch (err) {
+      this.showError(err.message);
+    }
   },
 
   renderPlanTasks(tasks) {
@@ -852,29 +975,12 @@ const app = {
   },
 
   async savePlan(formData) {
-    const planId = formData.dataset.planId;
-    const taskItems = document.querySelectorAll('#plan-tasks-list .plan-task-item');
-    const tasks = Array.from(taskItems).map(item => ({
-      task_id: item.dataset.taskId,
-      sort_order: Array.from(item.parentNode.children).indexOf(item),
-    }));
-
-    const data = {
-      plan_date: formData.elements.plan_date.value,
-      tasks,
-    };
-
     try {
-      if (planId) {
-        await api.patch(`/api/plans/${planId}`, data);
-        this.showSuccess('Plan updated');
-      } else {
-        await api.post('/api/plans', data);
-        this.showSuccess('Plan created');
-      }
+      const result = await api.post('/api/plans', { plan_date: formData.elements.plan_date.value });
       this.closeModal('plan-modal');
-      this.loadPlans();
-      this.loadDashboard();
+      this.showSuccess('Plan created');
+      await Promise.all([this.loadPlans(), this.loadDashboard()]);
+      await this.openPlanDetails(result.plan.id);
     } catch (err) {
       this.showError(err.message);
     }
@@ -883,7 +989,8 @@ const app = {
   async removeFromPlan(planId, taskId) {
     try {
       await api.delete(`/api/plans/${planId}/tasks/${taskId}`);
-      this.loadPlans();
+      await Promise.all([this.loadPlans(), this.loadDashboard()]);
+      await this.openPlanDetails(planId);
     } catch (err) {
       this.showError(err.message);
     }
@@ -895,12 +1002,12 @@ const app = {
       const res = await api.get('/api/focus/history?limit=50');
       this.renderHistoryList(res.sessions || []);
     } catch (err) {
-      console.error('History load error:', err);
+      this.showError(`Could not load focus history: ${err.message}`);
     }
   },
 
   renderHistoryList(sessions) {
-    const container = document.getElementById('history-list');
+    const container = document.getElementById('focus-history-list');
     if (!container) return;
 
     if (sessions.length === 0) {
@@ -915,12 +1022,12 @@ const app = {
             <div class="history-info">
               <span class="history-task">${escapeHtml(s.task_title)}</span>
               <div class="history-meta">
-                <span>${formatDateTime(s.started_at)}</span>
+                <span>${formatDateTime(s.created_at)}</span>
                 <span>${s.segment_count} segments</span>
                 ${s.outcome ? `<span>${s.outcome}</span>` : ''}
               </div>
             </div>
-            <span class="history-duration">${formatDuration(s.total_minutes)}</span>
+            <span class="history-duration">${formatDuration(Math.round(Number(s.total_seconds) / 60))}</span>
           </li>
         `).join('')}
       </ul>
@@ -929,49 +1036,69 @@ const app = {
 
   // Insights View
   async loadInsights() {
-    const today = new Date().toISOString().split('T')[0];
+    const dateInput = document.getElementById('insights-date');
+    const date = dateInput.value || getLocalDate(state.user?.time_zone || 'UTC');
+    if (!dateInput.value) dateInput.value = date;
     try {
-      const [daily, weekly] = await Promise.all([
-        api.get(`/api/reports/daily/${today}`).catch(() => ({})),
-        api.get(`/api/reports/weekly/${today}`).catch(() => ({})),
-      ]);
-
+      const daily = await api.get(`/api/reports/daily/${date}`);
+      const weekly = state.insightsMode === 'weekly'
+        ? await api.get(`/api/reports/weekly/${date}`)
+        : { daily: [] };
       this.renderInsights(daily, weekly);
     } catch (err) {
-      console.error('Insights load error:', err);
+      this.showError(`Could not load insights: ${err.message}`);
     }
   },
 
   renderInsights(daily, weekly) {
-    // Today's stats
-    document.getElementById('insight-recorded').textContent = formatDuration(daily.recorded_work_minutes || 0);
-    document.getElementById('insight-browser').textContent = formatDuration(daily.browser_active_minutes || 0);
-    document.getElementById('insight-planned').textContent = formatDuration(daily.plan_completion?.total_planned || 0);
-    document.getElementById('insight-completed').textContent = `${daily.plan_completion?.completed_tasks || 0}/${daily.plan_completion?.total_tasks || 0}`;
+    const plan = daily.plan_completion || {};
+    const report = document.getElementById('daily-report');
+    report.innerHTML = `
+      <div class="stats-grid">
+        <div class="stat"><span class="stat-value">${formatDuration(daily.recorded_work_minutes || 0)}</span><span class="stat-label">Recorded work</span></div>
+        <div class="stat"><span class="stat-value">${formatDuration(daily.browser_active_minutes || 0)}</span><span class="stat-label">Browser active</span></div>
+        <div class="stat"><span class="stat-value">${plan.completed_tasks || 0}/${plan.total_tasks || 0}</span><span class="stat-label">Planned tasks completed</span></div>
+        <div class="stat"><span class="stat-value">${daily.postponements || 0}</span><span class="stat-label">Postponed</span></div>
+      </div>
+      <p>Highest stress: ${daily.highest_stress ? `${daily.highest_stress.value}/5 at ${formatTime(daily.highest_stress.time)}` : 'No check-ins'}</p>
+      <p>Lowest focus: ${daily.lowest_focus ? `${daily.lowest_focus.value}/5 at ${formatTime(daily.lowest_focus.time)}` : 'No check-ins'}</p>
+    `;
 
-    // Stress/Focus
-    const stressEl = document.getElementById('insight-stress');
-    const focusEl = document.getElementById('insight-focus');
-    if (daily.highest_stress) stressEl.textContent = `${daily.highest_stress.value}/5 at ${formatTime(daily.highest_stress.time)}`;
-    if (daily.lowest_focus) focusEl.textContent = `${daily.lowest_focus.value}/5 at ${formatTime(daily.lowest_focus.time)}`;
-
-    // Weekly chart
-    this.renderWeeklyChart(weekly.daily || []);
-
-    // Domain breakdown
+    const weeklyMode = state.insightsMode === 'weekly';
+    document.getElementById('daily-report-card').classList.toggle('hidden', weeklyMode);
+    document.getElementById('weekly-report').classList.toggle('hidden', !weeklyMode);
+    document.getElementById('hourly-report-card').classList.toggle('hidden', weeklyMode);
+    document.getElementById('domain-report-card').classList.toggle('hidden', weeklyMode);
+    document.getElementById('insights-weekly').textContent = weeklyMode ? 'Daily' : 'Weekly';
+    this.renderHourlyActivity(daily.hourly_activity || []);
     this.renderDomainBreakdown(daily.domain_totals || {});
+    if (weeklyMode) this.renderWeeklyChart(weekly.daily || []);
+  },
+
+  renderHourlyActivity(hours) {
+    const container = document.getElementById('hourly-chart');
+    if (!container) return;
+    const maxMinutes = Math.max(...hours, 1);
+    container.innerHTML = `
+      <div class="chart-container">
+        ${hours.map((minutes, hour) => `
+          <div class="chart-bar" style="height: ${(minutes / maxMinutes) * 100}%;" data-value="${formatDuration(minutes)}" title="${hour}:00 · ${formatDuration(minutes)}"></div>
+        `).join('')}
+      </div>
+      <div class="chart-labels">${hours.map((_, hour) => `<span>${hour}</span>`).join('')}</div>
+    `;
   },
 
   renderWeeklyChart(dailyData) {
     const container = document.getElementById('weekly-chart');
     if (!container) return;
 
-    const maxMinutes = Math.max(...dailyData.map(d => d.recorded_minutes), 1);
+    const maxMinutes = Math.max(...dailyData.map(d => Number(d.recorded_minutes)), 1);
 
     container.innerHTML = `
       <div class="chart-container">
         ${dailyData.map(d => `
-          <div class="chart-bar" style="height: ${(d.recorded_minutes / maxMinutes) * 100}%;" data-value="${formatDuration(d.recorded_minutes)}"></div>
+          <div class="chart-bar" style="height: ${(Number(d.recorded_minutes) / maxMinutes) * 100}%;" data-value="${formatDuration(Number(d.recorded_minutes))}" title="${formatDate(d.date)} · ${formatDuration(Number(d.recorded_minutes))}"></div>
         `).join('')}
       </div>
       <div class="chart-labels">
@@ -981,7 +1108,7 @@ const app = {
   },
 
   renderDomainBreakdown(domains) {
-    const container = document.getElementById('domain-breakdown');
+    const container = document.getElementById('domain-chart');
     if (!container) return;
 
     const entries = Object.entries(domains).sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -1010,7 +1137,7 @@ const app = {
       const res = await api.get('/api/devices');
       this.renderDevicesList(res.devices || []);
     } catch (err) {
-      console.error('Devices load error:', err);
+      this.showError(`Could not load paired devices: ${err.message}`);
     }
   },
 
@@ -1056,8 +1183,8 @@ const app = {
   bindDeviceActions(container) {
     container.querySelectorAll('[data-action="toggle-consent"]').forEach(btn => {
       btn.addEventListener('click', async (e) => {
-        const deviceId = e.target.dataset.deviceId;
-        const consent = e.target.dataset.consent === 'true';
+        const deviceId = e.currentTarget.dataset.deviceId;
+        const consent = e.currentTarget.dataset.consent === 'true';
         try {
           await api.patch(`/api/devices/${deviceId}/consent`, { granted: !consent });
           this.showSuccess(consent ? 'Tracking disabled' : 'Tracking enabled');
@@ -1071,7 +1198,7 @@ const app = {
     container.querySelectorAll('[data-action="revoke"]').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         if (!confirm('Revoke this device? This cannot be undone.')) return;
-        const deviceId = e.target.dataset.deviceId;
+        const deviceId = e.currentTarget.dataset.deviceId;
         try {
           await api.delete(`/api/devices/${deviceId}`);
           this.showSuccess('Device revoked');
@@ -1086,20 +1213,23 @@ const app = {
   async generatePairingToken() {
     try {
       const res = await api.post('/api/devices/pair/token');
-      const modal = document.getElementById('token-modal');
       document.getElementById('pairing-token').textContent = res.token;
       document.getElementById('token-expires').textContent = formatDateTime(res.expires_at);
-      modal.classList.remove('hidden');
+      document.getElementById('token-display').classList.remove('hidden');
+      this.showSuccess('Pairing token generated');
     } catch (err) {
       this.showError(err.message);
     }
   },
 
-  copyToken() {
+  async copyToken() {
     const token = document.getElementById('pairing-token').textContent;
-    navigator.clipboard.writeText(token).then(() => {
+    try {
+      await navigator.clipboard.writeText(token);
       this.showSuccess('Token copied to clipboard');
-    });
+    } catch (err) {
+      this.showError(`Could not copy token: ${err.message}`);
+    }
   },
 
   // Preferences View
@@ -1128,11 +1258,16 @@ const app = {
     }
   },
 
-  async changePassword(current, newPass) {
+  async deleteAccount() {
+    const confirmed = confirm('Delete your account and all associated data? This cannot be undone.');
+    if (!confirmed) return;
     try {
-      await api.post('/api/auth/password', { current_password: current, new_password: newPass });
-      this.showSuccess('Password changed');
-      document.getElementById('password-form').reset();
+      await api.delete('/api/auth/account');
+      state.user = null;
+      this.clearFocusUI();
+      this.showScreen('auth-screen');
+      document.getElementById('login-form').reset();
+      this.showSuccess('Account deleted');
     } catch (err) {
       this.showError(err.message);
     }
@@ -1141,10 +1276,16 @@ const app = {
   // Modals
   closeModal(modalId) {
     document.getElementById(modalId)?.classList.add('hidden');
+    if (!document.querySelector('.modal:not(.hidden)')) {
+      document.getElementById('modal-overlay')?.classList.add('hidden');
+    }
   },
 
   openModal(modalId) {
-    document.getElementById(modalId)?.classList.remove('hidden');
+    const modal = document.getElementById(modalId);
+    if (!modal) throw new Error(`Unknown modal: ${modalId}`);
+    document.getElementById('modal-overlay')?.classList.remove('hidden');
+    modal.classList.remove('hidden');
   },
 
   // Notifications
@@ -1255,11 +1396,14 @@ const app = {
     // User menu
     document.getElementById('user-menu-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      document.getElementById('user-dropdown').classList.toggle('hidden');
+      const dropdown = document.getElementById('user-dropdown');
+      const isOpen = dropdown.classList.toggle('hidden') === false;
+      e.currentTarget.setAttribute('aria-expanded', String(isOpen));
     });
 
     document.addEventListener('click', () => {
       document.getElementById('user-dropdown')?.classList.add('hidden');
+      document.getElementById('user-menu-btn')?.setAttribute('aria-expanded', 'false');
     });
 
     document.getElementById('logout-btn')?.addEventListener('click', () => {
@@ -1271,27 +1415,36 @@ const app = {
       e.preventDefault();
       const form = e.target;
       const taskId = form.elements.task.value;
-      const intent = form.elements.intent.value;
-      const targetMinutes = form.elements.target_minutes.value ? parseInt(form.elements.target_minutes.value) : null;
-      if (taskId) this.startFocus(taskId, intent, targetMinutes);
+      const taskTitle = form.elements.task.selectedOptions[0]?.textContent || 'Focus Session';
+      const targetMinutes = parseInt(form.elements.target_minutes.value, 10);
+      if (taskId) this.startFocus(taskId, targetMinutes, taskTitle);
     });
 
-    document.getElementById('focus-pause')?.addEventListener('click', () => this.pauseFocus());
-    document.getElementById('focus-resume')?.addEventListener('click', () => this.resumeFocus());
-    document.getElementById('focus-finish')?.addEventListener('click', () => this.openModal('finish-modal'));
+    ['pause-focus-btn', 'focus-pause-btn'].forEach(id =>
+      document.getElementById(id)?.addEventListener('click', () => this.pauseFocus())
+    );
+    ['dashboard-focus-resume', 'focus-resume-btn'].forEach(id =>
+      document.getElementById(id)?.addEventListener('click', () => this.resumeFocus())
+    );
+    ['finish-focus-btn', 'focus-finish-btn'].forEach(id =>
+      document.getElementById(id)?.addEventListener('click', () => this.openModal('finish-modal'))
+    );
+    ['checkpoint-btn', 'focus-checkpoint-btn'].forEach(id =>
+      document.getElementById(id)?.addEventListener('click', () => {
+        this.navigate('focus');
+        document.getElementById('checkpoint-form')?.classList.remove('hidden');
+        document.getElementById('checkpoint-note')?.focus();
+      })
+    );
+    document.getElementById('quick-start-focus')?.addEventListener('click', () => this.navigate('focus'));
+    document.getElementById('start-first-focus')?.addEventListener('click', () => this.navigate('focus'));
+    document.getElementById('finish-modal-close')?.addEventListener('click', () => this.closeModal('finish-modal'));
+    document.getElementById('finish-cancel')?.addEventListener('click', () => this.closeModal('finish-modal'));
+    document.getElementById('finish-confirm')?.addEventListener('click', () => this.finishFocus());
 
-    document.getElementById('finish-form')?.addEventListener('submit', (e) => {
+    document.getElementById('checkpoint-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const form = e.target;
-      this.finishFocus(form.elements.outcome.value, form.elements.note.value);
-      this.closeModal('finish-modal');
-    });
-
-    document.getElementById('checkpoint-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const form = e.target;
-      this.addCheckpoint(form.elements.note.value);
-      form.reset();
+      await this.addCheckpoint(e.target.elements.note.value);
     });
 
     // Task modal
@@ -1303,7 +1456,7 @@ const app = {
     document.getElementById('new-task-btn')?.addEventListener('click', () => this.openTaskModal());
     document.getElementById('quick-add-task')?.addEventListener('click', () => this.openTaskModal());
     document.getElementById('task-modal-close')?.addEventListener('click', () => this.closeModal('task-modal'));
-    document.getElementById('task-cancel')?.addEventListener('click', () => this.closeModal('task-modal'));
+    document.getElementById('task-modal-cancel')?.addEventListener('click', () => this.closeModal('task-modal'));
 
     // Plan modal
     document.getElementById('plan-form')?.addEventListener('submit', (e) => {
@@ -1313,78 +1466,56 @@ const app = {
 
     document.getElementById('new-plan-btn')?.addEventListener('click', () => this.openPlanModal());
     document.getElementById('plan-modal-close')?.addEventListener('click', () => this.closeModal('plan-modal'));
-    document.getElementById('plan-cancel')?.addEventListener('click', () => this.closeModal('plan-modal'));
-
-    document.getElementById('add-task-to-plan')?.addEventListener('click', () => this.openModal('add-task-modal'));
-    document.getElementById('add-task-modal-close')?.addEventListener('click', () => this.closeModal('add-task-modal'));
-
-    document.getElementById('add-task-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const form = e.target;
-      const taskId = form.elements.task.value;
-      const planId = document.getElementById('plan-form').dataset.planId;
-
-      try {
-        await api.post(`/api/plans/${planId}/tasks`, { task_id: taskId });
-        this.showSuccess('Task added to plan');
-        this.closeModal('add-task-modal');
-        this.openPlanModal(planId);
-      } catch (err) {
-        this.showError(err.message);
-      }
-    });
-
-    // Load tasks for add-to-plan modal
-    document.getElementById('add-task-modal')?.addEventListener('click', async (e) => {
-      if (e.target.id === 'add-task-modal') return;
-      const select = document.getElementById('plan-task-select');
-      if (select.options.length <= 1) {
-        const res = await api.get('/api/tasks?status=incomplete&status=in_progress&status=paused');
-        select.innerHTML = '<option value="">Select a task...</option>' +
-          (res.tasks || []).map(t => `<option value="${t.id}">${escapeHtml(t.title)}</option>`).join('');
-      }
-    });
+    document.getElementById('plan-modal-cancel')?.addEventListener('click', () => this.closeModal('plan-modal'));
+    document.getElementById('plan-detail-close')?.addEventListener('click', () => this.closeModal('plan-detail-modal'));
+    document.getElementById('add-task-to-plan')?.addEventListener('click', () => this.addTaskToPlan());
 
     // Pairing token
     document.getElementById('generate-token-btn')?.addEventListener('click', () => this.generatePairingToken());
     document.getElementById('copy-token-btn')?.addEventListener('click', () => this.copyToken());
-    document.getElementById('token-modal-close')?.addEventListener('click', () => this.closeModal('token-modal'));
 
     // Preferences
     document.getElementById('preferences-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       this.savePreferences(e.target);
     });
-
-    document.getElementById('password-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const form = e.target;
-      this.changePassword(form.elements.current.value, form.elements.new.value);
-    });
+    document.getElementById('delete-account-btn')?.addEventListener('click', () => this.deleteAccount());
 
     // Task filters
-    document.getElementById('task-status-filter')?.addEventListener('change', (e) => {
-      this.loadTasks({ status: e.target.value });
+    const loadFilteredTasks = () => this.loadTasks({
+      status: document.getElementById('task-filter-status').value,
+      project_id: document.getElementById('task-filter-project').value,
+      q: document.getElementById('task-search').value.trim(),
+    });
+    document.getElementById('task-filter-status')?.addEventListener('change', loadFilteredTasks);
+    document.getElementById('task-filter-project')?.addEventListener('change', loadFilteredTasks);
+
+    document.getElementById('task-search')?.addEventListener('input', debounce(loadFilteredTasks, 300));
+
+    document.getElementById('insights-date')?.addEventListener('change', () => this.loadInsights());
+    document.getElementById('insights-weekly')?.addEventListener('click', () => {
+      state.insightsMode = state.insightsMode === 'daily' ? 'weekly' : 'daily';
+      this.loadInsights();
     });
 
-    document.getElementById('task-search')?.addEventListener('input', debounce((e) => {
-      this.loadTasks({ q: e.target.value });
-    }, 300));
-
     // Modal backdrop clicks
-    document.querySelectorAll('.modal-overlay').forEach(overlay => {
-      overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) {
-          overlay.classList.add('hidden');
-        }
+    document.querySelectorAll('.modal').forEach(modal => {
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.classList.add('hidden');
       });
+    });
+    document.getElementById('modal-overlay')?.addEventListener('click', () => {
+      document.querySelectorAll('.modal:not(.hidden)').forEach(modal => modal.classList.add('hidden'));
+      document.getElementById('modal-overlay').classList.add('hidden');
     });
 
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => m.classList.add('hidden'));
+        document.querySelectorAll('.modal:not(.hidden)').forEach(m => m.classList.add('hidden'));
+        document.getElementById('modal-overlay')?.classList.add('hidden');
         document.getElementById('user-dropdown')?.classList.add('hidden');
+        document.getElementById('user-menu-btn')?.setAttribute('aria-expanded', 'false');
       }
     });
   },

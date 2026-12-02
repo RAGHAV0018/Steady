@@ -1,5 +1,5 @@
 const express = require('express');
-const { query, getClient } = require('../db');
+const { query, getClient, connectMongo, getMongo } = require('../db');
 const { hashPassword, verifyPassword, generateToken, hashToken, generateRequestToken } = require('../security');
 const { registerSchema, loginSchema, preferencesSchema } = require('../validation');
 
@@ -206,6 +206,35 @@ router.patch('/preferences', async (req, res) => {
   );
 
   res.json({ success: true });
+});
+
+router.delete('/account', async (req, res, next) => {
+  const user = await getUserFromSession(req);
+  if (!user) return res.status(401).json({ error: 'Not authenticated' });
+
+  const mongoDb = await connectMongo();
+  if (!mongoDb) {
+    return res.status(503).json({ error: 'Account data cannot be deleted while MongoDB is unavailable' });
+  }
+
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    await getMongo().collection('activity_events').deleteMany({ user_id: user.id });
+    const result = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [user.id]);
+    if (result.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Account not found' });
+    }
+    await client.query('COMMIT');
+    res.clearCookie('session_token');
+    res.json({ success: true });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    return next(error);
+  } finally {
+    client.release();
+  }
 });
 
 module.exports = router;

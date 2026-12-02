@@ -26,7 +26,7 @@ async function requireAuth(req, res, next) {
 
 // Get all tasks for user (with project info)
 router.get('/', requireAuth, async (req, res) => {
-  const { status, project_id, parent_task_id } = req.query;
+  const { status, project_id, parent_task_id, q } = req.query;
 
   let whereClause = 'WHERE t.user_id = $1';
   const params = [req.user.id];
@@ -45,6 +45,10 @@ router.get('/', requireAuth, async (req, res) => {
   } else if (parent_task_id) {
     whereClause += ` AND t.parent_task_id = $${paramIdx++}`;
     params.push(parent_task_id);
+  }
+  if (typeof q === 'string' && q.trim()) {
+    whereClause += ` AND t.title ILIKE $${paramIdx++}`;
+    params.push(`%${q.trim().slice(0, 255)}%`);
   }
 
   const result = await query(

@@ -164,7 +164,7 @@
 
           <div class="dashboard-grid">
             <!-- Current Focus Session -->
-            <div class="card focus-card">
+            <div class="card focus-card" id="focus-card">
               <h2>Current Focus</h2>
               <div id="focus-display">
                 <div class="focus-empty">
@@ -175,20 +175,21 @@
                   <p>No active focus session</p>
                   <button class="btn btn-primary" id="start-first-focus">Start Focus Session</button>
                 </div>
-                <div class="focus-active hidden">
+                <div class="focus-active hidden" id="dashboard-focus-active">
                   <div class="focus-task-info">
-                    <span class="focus-task-title" id="focus-task-title"></span>
-                    <span class="focus-state" id="focus-state"></span>
+                    <span class="focus-task-title" id="dashboard-focus-task-title"></span>
+                    <span class="focus-state" id="dashboard-focus-state"></span>
                   </div>
-                  <div class="timer-display" id="timer-display">00:00</div>
+                  <div class="timer-display" id="dashboard-focus-timer">00:00</div>
                   <div class="focus-actions">
                     <button class="btn btn-secondary" id="pause-focus-btn">⏸ Pause</button>
+                    <button class="btn btn-primary hidden" id="dashboard-focus-resume">▶ Resume</button>
                     <button class="btn btn-danger" id="finish-focus-btn">✓ Finish</button>
                     <button class="btn btn-ghost" id="checkpoint-btn">📝 Note</button>
                   </div>
                   <div class="focus-progress">
-                    <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
-                    <span class="progress-text" id="progress-text">0 / 25 min</span>
+                    <div class="progress-bar"><div class="progress-fill" id="dashboard-focus-progress-fill"></div></div>
+                    <span class="progress-text" id="dashboard-focus-progress-text">0% of target</span>
                   </div>
                 </div>
               </div>
@@ -269,13 +270,13 @@
                 <form id="focus-start-form">
                   <div class="field">
                     <label for="focus-task-select">Task</label>
-                    <select id="focus-task-select" required>
+                    <select id="focus-task-select" name="task" required>
                       <option value="">Select a task...</option>
                     </select>
                   </div>
                   <div class="field">
                     <label for="focus-duration">Target duration (minutes)</label>
-                    <input type="number" id="focus-duration" min="5" max="240" value="25" required>
+                    <input type="number" id="focus-duration" name="target_minutes" min="5" max="240" value="25" required>
                   </div>
                   <button type="submit" class="btn btn-primary">Start Focus</button>
                 </form>
@@ -290,7 +291,7 @@
                 <div class="timer-display large" id="focus-timer">00:00</div>
                 <div class="focus-actions">
                   <button class="btn btn-secondary" id="focus-pause-btn">⏸ Pause</button>
-                  <button class="btn btn-primary" id="focus-resume-btn" hidden>▶ Resume</button>
+                  <button class="btn btn-primary hidden" id="focus-resume-btn">▶ Resume</button>
                   <button class="btn btn-danger" id="focus-finish-btn">✓ Finish</button>
                   <button class="btn btn-ghost" id="focus-checkpoint-btn">📝 Add Checkpoint</button>
                 </div>
@@ -306,7 +307,7 @@
               <div class="card">
                 <h3>Checkpoints</h3>
                 <form id="checkpoint-form" class="hidden">
-                  <textarea id="checkpoint-note" placeholder="What's the next step? What did you just finish?" rows="3"></textarea>
+                  <textarea id="checkpoint-note" name="note" placeholder="What's the next step? What did you just finish?" rows="3" required></textarea>
                   <button type="submit" class="btn btn-primary">Save Checkpoint</button>
                 </form>
                 <ul id="checkpoints-list" class="checkpoints-list"></ul>
@@ -314,7 +315,7 @@
             </div>
             <div class="focus-history card">
               <h3>Recent Sessions</h3>
-              <ul id="focus-history-list" class="history-list"></ul>
+              <div id="focus-history-list"></div>
             </div>
           </div>
         </section>
@@ -334,21 +335,25 @@
             <h1 id="insights-title">Insights</h1>
             <div class="view-actions">
               <input type="date" id="insights-date" class="date-input">
-              <button class="btn btn-secondary" id="insights-weekly">Weekly</button>
+              <button type="button" class="btn btn-secondary" id="insights-weekly">Weekly</button>
             </div>
           </div>
           <div id="insights-content">
-            <div class="card insights-card">
+            <div class="card insights-card" id="daily-report-card">
               <h2>Daily Report</h2>
               <div id="daily-report" class="report-content">
                 <p class="placeholder">Select a date to view your report.</p>
               </div>
             </div>
-            <div class="card insights-card">
+            <div class="card insights-card hidden" id="weekly-report">
+              <h2>Weekly Report</h2>
+              <div id="weekly-chart" class="chart-container"></div>
+            </div>
+            <div class="card insights-card" id="hourly-report-card">
               <h2>Hourly Activity</h2>
               <div id="hourly-chart" class="chart-container"></div>
             </div>
-            <div class="card insights-card">
+            <div class="card insights-card" id="domain-report-card">
               <h2>Domain Breakdown</h2>
               <div id="domain-chart" class="chart-container"></div>
             </div>
@@ -404,13 +409,13 @@
                   <code id="pairing-token"></code>
                   <button class="btn btn-ghost copy-btn" id="copy-token-btn">Copy</button>
                 </div>
-                <p class="token-note">Token expires in 30 days. Extension must be paired within this time.</p>
+                <p class="token-note">Expires <span id="token-expires"></span>. Enter this token in the extension to pair.</p>
               </div>
             </div>
           </div>
           <div class="card">
             <h2>Paired Devices</h2>
-            <ul id="devices-list" class="devices-list"></ul>
+            <div id="devices-list"></div>
           </div>
         </section>
       </main>
@@ -418,7 +423,7 @@
 
     <!-- Modals -->
     <div class="modal-overlay hidden" id="modal-overlay"></div>
-    <div class="modal hidden" id="task-modal" role="dialog" aria-labelledby="task-modal-title" aria-modal="true">
+    <div class="modal hidden" id="task-modal" role="dialog" aria-labelledby="task-modal-heading" aria-modal="true">
       <div class="modal-content">
         <header class="modal-header">
           <h2 id="task-modal-heading">New Task</h2>
@@ -491,38 +496,26 @@
           <button class="modal-close" id="plan-detail-close" aria-label="Close">&times;</button>
         </header>
         <div id="plan-detail-content"></div>
+        <div class="field" id="plan-add-task-field">
+          <label for="plan-task-select">Add a task</label>
+          <select id="plan-task-select">
+            <option value="">Select a task...</option>
+          </select>
+          <button type="button" class="btn btn-primary" id="add-task-to-plan">Add task</button>
+        </div>
       </div>
     </div>
 
-    <div class="modal hidden" id="checkpoint-modal" role="dialog" aria-labelledby="checkpoint-modal-title" aria-modal="true">
+    <div class="modal hidden" id="finish-modal" role="dialog" aria-labelledby="finish-modal-title" aria-modal="true">
       <div class="modal-content">
         <header class="modal-header">
-          <h2 id="checkpoint-modal-title">Add Checkpoint</h2>
-          <button class="modal-close" id="checkpoint-modal-close" aria-label="Close">&times;</button>
+          <h2 id="finish-modal-title">Finish focus session?</h2>
+          <button class="modal-close" id="finish-modal-close" aria-label="Close">&times;</button>
         </header>
-        <form id="checkpoint-form-modal">
-          <input type="hidden" id="checkpoint-task-id">
-          <div class="field">
-            <label for="checkpoint-note-modal">Note</label>
-            <textarea id="checkpoint-note-modal" rows="4" placeholder="What's the next step? What context will help you resume?" required></textarea>
-          </div>
-          <div class="modal-actions">
-            <button type="button" class="btn btn-secondary" id="checkpoint-modal-cancel">Cancel</button>
-            <button type="submit" class="btn btn-primary">Save Checkpoint</button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <div class="modal hidden" id="confirm-modal" role="dialog" aria-labelledby="confirm-title" aria-modal="true">
-      <div class="modal-content">
-        <header class="modal-header">
-          <h2 id="confirm-title">Confirm</h2>
-        </header>
-        <p id="confirm-message"></p>
+        <p>Finishing will mark the current task as completed.</p>
         <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" id="confirm-cancel">Cancel</button>
-          <button type="button" class="btn btn-danger" id="confirm-ok">Confirm</button>
+          <button type="button" class="btn btn-secondary" id="finish-cancel">Keep working</button>
+          <button type="button" class="btn btn-danger" id="finish-confirm">Finish session</button>
         </div>
       </div>
     </div>

@@ -1,4 +1,5 @@
 const express = require('express');
+require('express-async-errors');
 const cookieParser = require('cookie-parser');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');

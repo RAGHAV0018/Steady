@@ -172,13 +172,14 @@ router.get('/daily/:date', requireAuth, async (req, res) => {
     const taskIds = planTasksRes.rows.map(r => r.id);
     let totalRecorded = 0;
     if (taskIds.length > 0) {
-      const placeholders = taskIds.map((_, i) => `$${i + 3}`).join(',');
+      const placeholders = taskIds.map((_, i) => `$${i + 4}`).join(',');
       const recordedRes = await query(
         `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (ws.ended_at - ws.started_at))), 0) as total_seconds
          FROM work_segments ws
          JOIN focus_sessions fs ON fs.user_id = ws.user_id AND fs.id = ws.session_id
-         WHERE ws.user_id = $1 AND fs.task_id IN (${placeholders}) AND ws.started_at >= $2 AND ws.started_at < $3`,
-        [req.user.id, ...taskIds, start, end]
+         WHERE ws.user_id = $1 AND ws.started_at >= $2 AND ws.started_at < $3
+           AND fs.task_id IN (${placeholders})`,
+        [req.user.id, start, end, ...taskIds]
       );
       totalRecorded = Math.round(recordedRes.rows[0].total_seconds / 60);
     }

@@ -56,13 +56,13 @@ router.get('/current', requireAuth, async (req, res) => {
 // Get focus history
 router.get('/history', requireAuth, async (req, res) => {
   const result = await query(
-    `SELECT fs.*, t.title as task_title,
-            COALESCE(SUM(EXTRACT(EPOCH FROM (ws.ended_at - ws.started_at))), 0) as total_seconds
+    `SELECT fs.*, t.title as task_title, COUNT(ws.id)::int as segment_count,
+            COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(ws.ended_at, NOW()) - ws.started_at))), 0) as total_seconds
      FROM focus_sessions fs
      JOIN tasks t ON t.user_id = fs.user_id AND t.id = fs.task_id
      LEFT JOIN work_segments ws ON ws.user_id = fs.user_id AND ws.session_id = fs.id
      WHERE fs.user_id = $1
-     GROUP BY fs.id, t.title
+     GROUP BY fs.user_id, fs.id, t.title
      ORDER BY fs.created_at DESC
      LIMIT 50`,
     [req.user.id]
@@ -121,13 +121,10 @@ router.post('/start', requireAuth, async (req, res) => {
 
     // Update task status and first_start_at if needed
     const task = taskRes.rows[0];
-    const updates = { state: 'in_progress' };
-    if (!task.first_start_at) {
-      updates.first_start_at = new Date();
-    }
-
     await client.query(
-      `UPDATE tasks SET status = $1, first_start_at = COALESCE(first_start_at, $2), updated_at = NOW()
+      `UPDATE tasks
+       SET status = $1, first_start_at = COALESCE(first_start_at, $2),
+           updated_at = NOW(), version = version + 1
        WHERE user_id = $3 AND id = $4`,
       ['in_progress', new Date(), req.user.id, task_id]
     );
@@ -151,9 +148,10 @@ router.post('/start', requireAuth, async (req, res) => {
     const segment = segmentRes.rows[0];
 
     // Record history event
-    await client.query(
+    const taskEventRes = await client.query(
       `INSERT INTO task_events (user_id, task_id, event_type, old_state, new_state)
-       VALUES ($1, $2, 'started', $3, $4)`,
+       VALUES ($1, $2, 'started', $3, $4)
+       RETURNING id`,
       [req.user.id, task_id, JSON.stringify({ status: task.status }), JSON.stringify({ status: 'in_progress' })]
     );
 
@@ -161,7 +159,7 @@ router.post('/start', requireAuth, async (req, res) => {
     await client.query(
       `INSERT INTO outbox_events (user_id, task_event_id, payload)
        VALUES ($1, $2, $3)`,
-      [req.user.id, taskRes.rows[0].id, JSON.stringify({ type: 'focus_started', session_id: session.id })]
+      [req.user.id, taskEventRes.rows[0].id, JSON.stringify({ type: 'focus_started', session_id: session.id })]
     );
 
     await client.query('COMMIT');
@@ -348,7 +346,7 @@ router.post('/finish', requireAuth, async (req, res) => {
 
     // Update task status
     await client.query(
-      `UPDATE tasks SET status = 'completed', updated_at = NOW()
+      `UPDATE tasks SET status = 'completed', updated_at = NOW(), version = version + 1
        WHERE user_id = $1 AND id = $2`,
       [req.user.id, session.task_id]
     );

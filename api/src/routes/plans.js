@@ -60,7 +60,7 @@ router.get('/today', requireAuth, async (req, res, next) => {
 
     const plan = planRes.rows[0];
     const tasksRes = await query(
-      `SELECT pt.*, t.title AS task_title, t.status, p.name AS project_name
+      `SELECT pt.*, t.title AS task_title, t.status, t.version, p.name AS project_name
        FROM plan_tasks pt
        JOIN tasks t ON t.user_id = pt.user_id AND t.id = pt.task_id
        LEFT JOIN projects p ON p.user_id = t.user_id AND p.id = t.project_id
@@ -174,6 +174,30 @@ router.post('/:planId/tasks', requireAuth, async (req, res) => {
   );
 
   res.status(201).json({ plan_task: result.rows[0] });
+});
+
+// Remove a task from an editable plan.
+router.delete('/:planId/tasks/:taskId', requireAuth, async (req, res) => {
+  const { planId, taskId } = req.params;
+  const planRes = await query(
+    `SELECT frozen_at FROM daily_plans WHERE user_id = $1 AND id = $2`,
+    [req.user.id, planId]
+  );
+  if (planRes.rows.length === 0) {
+    return res.status(404).json({ error: 'Plan not found' });
+  }
+  if (planRes.rows[0].frozen_at) {
+    return res.status(400).json({ error: 'Cannot modify frozen plan' });
+  }
+
+  const result = await query(
+    `DELETE FROM plan_tasks WHERE user_id = $1 AND plan_id = $2 AND task_id = $3 RETURNING task_id`,
+    [req.user.id, planId, taskId]
+  );
+  if (result.rows.length === 0) {
+    return res.status(404).json({ error: 'Task is not in this plan' });
+  }
+  res.json({ success: true });
 });
 
 // Freeze plan (trigger prevents unfreezing)
